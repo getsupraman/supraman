@@ -62,7 +62,7 @@ impl FleetView {
     pub(super) fn drop_on_terminal(&mut self, target: u64, source: Source, title: SharedString, cx: &mut Context<Self>) {
         let own = self.tab(target).and_then(|t| self.tab_session_id(t));
         match dropped(target, own.as_deref(), source) {
-            Dropped::Nothing => {}
+            Dropped::Nothing => return,
             Dropped::NoSession => self.show_pane_toast(format!("{title} runs no claude session: nothing pasted."), cx),
             Dropped::Lookup(session_id) => {
                 let lookup = cx.background_executor().spawn(async move { send_name_of(&session_id) });
@@ -81,6 +81,7 @@ impl FleetView {
                 .detach();
             }
         }
+        self.give_keys(target, cx);
     }
 
     fn show_pane_toast(&mut self, text: String, cx: &mut Context<Self>) {

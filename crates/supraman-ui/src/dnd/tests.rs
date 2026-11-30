@@ -190,3 +190,17 @@ fn zone_in_is_the_nearest_edge_band_a_quarter_deep_else_the_centre() {
     assert_eq!(zone_in(b, at(201., 200.)), Zone::Centre, "just past it");
     assert_eq!(zone_in(b, at(110., 140.)), Zone::Left, "a corner goes to the nearer edge by share");
 }
+
+#[gpui::test]
+fn a_ghost_is_a_see_through_field_in_the_themes_hairline(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        crate::init_globals(cx, "test");
+        let mut ghost = super::ghost(div(), cx);
+        let style = ghost.style().clone();
+        let colors = theme::ActiveTheme::theme(cx).colors();
+        let fill = style.background.as_ref().and_then(|f| f.color()).and_then(|b| b.as_solid()).expect("a ghost has a fill");
+        assert!(fill.a < 1., "the slot shows through the fill: {fill:?}");
+        assert_eq!(fill, colors.editor_background.opacity(super::GHOST_FILL), "a one-line field's fill");
+        assert_eq!(style.border_color, Some(colors.border), "a one-line field's hairline");
+    });
+}

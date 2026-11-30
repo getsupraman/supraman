@@ -174,4 +174,23 @@ mod drags {
         release(&view, right, cx);
         assert_eq!(view.read_with(cx, |v, _| (v.header_ids(), v.docks.of(other).is_some(), v.docks.panels(tab))), (vec![tab, other], false, vec![tab, panel]));
     }
+    #[gpui::test]
+    fn panel_drop_on_a_terminals_centre_gives_that_terminal_the_keys(cx: &mut TestAppContext) {
+        let f = Fixture::shared();
+        let (view, cx) = window(cx);
+        let (tab, _) = shell(&view, cx);
+        let (panel, _) = git_panel(&view, &f, cx);
+        assert!(view.update(cx, |v, cx| v.add_panel(tab, panel, cx)));
+        view.update(cx, |v, cx| v.activate_tab(tab, cx));
+        view.update(cx, |v, cx| v.show_panel(panel, cx));
+        draw(&view, cx);
+        draw(&view, cx);
+        let held = |view: &gpui::Entity<FleetView>, cx: &mut VisualTestContext| view.update_in(cx, |v, window, cx| (v.docks.focused(tab), v.panel_focus(tab).contains_focused(window, cx)));
+        assert_eq!(held(&view, cx), (panel, false), "the Git panel holds the keys before the drop");
+
+        view.update(cx, |v, cx| v.drop_on_terminal(tab, crate::view::drop::Source::Tab(panel, None), "Git".into(), cx));
+        draw(&view, cx);
+        draw(&view, cx);
+        assert_eq!(held(&view, cx), (tab, true), "the terminal it was dropped on takes the keys");
+    }
 }

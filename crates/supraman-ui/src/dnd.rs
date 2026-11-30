@@ -201,6 +201,19 @@ pub fn look<S: Styled>(style: S, cx: &App) -> S {
     style.border(tokens::stroke::HAIRLINE).border_color(roles.drop_border)
 }
 
+/// How much of a [`ghost`]'s fill shows: the slot's own background shows through.
+pub const GHOST_FILL: f32 = 0.6;
+
+/// Where a dragged item would land, in a one-line field's look, see-through: its fill at [`GHOST_FILL`], its hairline.
+pub fn ghost<S: Styled>(style: S, cx: &App) -> S {
+    let colors = cx.theme().colors();
+    style
+        .rounded(tokens::radius::M)
+        .border(tokens::stroke::HAIRLINE)
+        .border_color(colors.border)
+        .bg(colors.editor_background.opacity(GHOST_FILL))
+}
+
 /// A typed drop target: each payload it [`take`](DropZone::take)s paints it `drop_over` while it accepts it hovering, and
 /// calls its owner once when let go there.
 pub struct DropZone<E> {

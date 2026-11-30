@@ -15,7 +15,7 @@ use crate::label::Label;
 use crate::split::SplitPane;
 use crate::tokens;
 
-/// The dragged panel's slot in the dropped layout, painted in the `drop_over` look: `<id>-ghost`.
+/// The dragged panel's slot in the dropped layout, painted as a `dnd::ghost`: `<id>-ghost`.
 pub const GHOST: &str = "ghost";
 
 /// One panel as its owner paints it: its element, its title bar's icon and words, and what its title bar drags.
@@ -218,7 +218,8 @@ impl<V: 'static, P: Copy + Eq + 'static, D: Payload> Dock<V, P, D> {
     }
 
     fn ghost(&self, cx: &App) -> AnyElement {
-        dnd::look(div().relative().size_full(), cx).child(hit_target(&self.hits, format!("{}-{GHOST}", self.id))).into_any_element()
+        let ghost = dnd::ghost(div().size_full(), cx);
+        div().relative().size_full().p(tokens::space::S).child(ghost).child(hit_target(&self.hits, format!("{}-{GHOST}", self.id))).into_any_element()
     }
 
     /// The current layout's slots over the painted one, each a zoned target, so the dropped layout never moves them.

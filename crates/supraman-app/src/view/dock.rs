@@ -249,11 +249,18 @@ impl FleetView {
         self.docks.focus(panel);
         self.activate_tab(tab, cx);
         if shown && self.docks.of(tab).is_some() {
-            let (window, entry) = (self.window, self.panel_entry(panel, cx));
-            cx.defer(move |cx| {
-                window.update(cx, |_, window, cx| supraman_ui::focus::request(&entry, window, cx)).ok();
-            });
+            self.give_keys(panel, cx);
         }
+    }
+
+    /// `panel` focused in its dock and given the keys once painted.
+    pub(super) fn give_keys(&mut self, panel: u64, cx: &mut Context<Self>) {
+        self.docks.focus(panel);
+        let (window, entry) = (self.window, self.panel_entry(panel, cx));
+        cx.defer(move |cx| {
+            window.update(cx, |_, window, cx| supraman_ui::focus::request(&entry, window, cx)).ok();
+        });
+        cx.notify();
     }
 
     /// The panel of the active tab the keys go to: the one holding the focus, else the dock's focused one.
