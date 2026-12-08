@@ -10,7 +10,6 @@ use supraman_core::process::{self, Ended, Kill};
 use supraman_claude::Claude;
 use supraman_core::schedule::{self, ActionKind, CatchUp, Fired, Live, LiveSession, Outcome, Overlap, RunEvent, RunRecord, Schedule, Stage, Status, Tokens};
 use supraman_core::secret::SecretStore;
-use supraman_core::Settings;
 use supraman_supervisor::{AppTokens, HttpMinter, Minter, TokenProvider};
 
 use crate::run::{Agents, RunLog, SessionEnd, SessionHost};
@@ -21,8 +20,6 @@ pub const EXIT_FAILED: u8 = 1;
 pub const EXIT_UNKNOWN: u8 = 2;
 pub const EXIT_REFUSED: u8 = 3;
 
-pub const BUDGET_POLL: Duration = Duration::from_secs(60);
-pub const BUDGET_POLLS: u32 = 30;
 const CATCH_UP_GRACE_MS: i64 = 10 * 60 * 1000;
 const RESTART_POLL: Duration = Duration::from_millis(250);
 /// The script's exit code that hands its stdout to the session stage.
@@ -61,8 +58,6 @@ pub struct RunCtx<'a> {
 /// What fire takes from the machine, so tests can stand in for it.
 pub trait Host {
     fn store(&self) -> &dyn SecretStore;
-    /// This home's mid-turn `fm-` sessions fill `max_working`.
-    fn busy(&mut self, home: &Path) -> Result<bool, String>;
     fn sleep(&mut self, d: Duration);
     fn now_ms(&mut self) -> i64;
     /// The session stage; `gate` is the script's stdout when it exited [`GATE_EXIT`], `None` for a session action.
@@ -127,14 +122,6 @@ pub fn end_dead_session(host: &dyn SessionHost, _home: &Path, session: &LiveSess
 impl Host for RealHost {
     fn store(&self) -> &dyn SecretStore {
         &*self.store
-    }
-
-    fn busy(&mut self, home: &Path) -> Result<bool, String> {
-        let max = Settings::load(home).map_err(|e| e.to_string())?.sessions.max_working;
-        let (scheduled, _) = schedule::load_all(home);
-        let rows = supraman_claude::list_sessions().map_err(|e| e.to_string())?;
-        let own = rows.iter().filter(|r| !supraman_supervisor::is_foreign(&r.name, scheduled.iter().map(|s| s.key.as_str())));
-        Ok(supraman_supervisor::working(own, supraman_claude::now_ms()) >= max)
     }
 
     fn sleep(&mut self, d: Duration) {
@@ -432,7 +419,7 @@ fn refused(req: &Request, host: &mut dyn Host, folder: &Path, s: &Schedule, rec:
     None
 }
 
-/// The skip of a missed start under `catch_up = skip`, or of a session while the budget stays full.
+/// The skip of a missed start under `catch_up = skip`.
 fn skipped(req: &Request, host: &mut dyn Host, s: &Schedule, rec: &mut Recorder<'_>) -> Option<Report> {
     let fired_ms = rec.fired_ms;
     if req.trigger == Fired::Task
@@ -443,25 +430,7 @@ fn skipped(req: &Request, host: &mut dyn Host, s: &Schedule, rec: &mut Recorder<
     {
         return Some(rec.ended(host.now_ms(), Outcome::Skipped, format!("missed: the start at {} is more than 10 minutes ago", prev.format("%Y-%m-%d %H:%M"))));
     }
-    if s.action.kind == ActionKind::Script {
-        return None;
-    }
-    let mut polls = 0;
-    loop {
-        match host.busy(req.home) {
-            Ok(false) => return None,
-            Ok(true) if polls == BUDGET_POLLS => {
-                return Some(rec.ended(host.now_ms(), Outcome::Skipped, "busy: max_working sessions were mid-turn for 30 minutes"));
-            }
-            Ok(true) => {}
-            Err(e) => {
-                log(req.home, &format!("{}/{} {}: cannot read the budget, firing anyway: {e}", rec.key, s.id, rec.run));
-                return None;
-            }
-        }
-        host.sleep(BUDGET_POLL);
-        polls += 1;
-    }
+    None
 }
 
 /// The script stage, then the session stage when the script hands its stdout over.

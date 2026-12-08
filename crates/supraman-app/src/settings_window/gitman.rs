@@ -179,7 +179,7 @@ mod tests {
             supraman_ui::text::input::bind_keys(cx);
         });
         let home = tempfile::tempdir().unwrap();
-        std::fs::write(Settings::path(home.path()), "[sessions]\nmax_working = 3\n\n[gitman]\npull = \"rebase\"\nprune = false\n").unwrap();
+        std::fs::write(Settings::path(home.path()), "[sessions]\nrun_as_admin = true\n\n[gitman]\npull = \"rebase\"\nprune = false\n").unwrap();
         let hits = HitTargets::default();
         let (page, cx) = cx.add_window_view(|window, cx| GitmanPage::new(Some(home.path().to_path_buf()), hits.clone(), window, cx));
         cx.run_until_parked();
@@ -201,7 +201,7 @@ mod tests {
         assert_eq!((bg.fetch_every_minutes, bg.maintenance), (Some(5), Some(false)), "a letter is refused, 5 and off saved");
         let remote = supraman_gitman::remote_settings(&saved);
         assert_eq!((remote.pull, remote.prune), (Some(supraman_gitman::write::remote::PullChoice::Rebase), Some(false)), "the table's other keys kept");
-        assert_eq!(saved.sessions.max_working, 3, "other tables kept");
+        assert!(saved.sessions.run_as_admin, "other tables kept");
         assert_eq!(page.read_with(cx, |p, cx| p.every().read(cx).text().to_string()), "5");
     }
 

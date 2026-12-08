@@ -56,7 +56,6 @@ impl FleetView {
             plugin_dir: None,
             setup_notices: Vec::new(),
             settings_window: None,
-            writes: writes::Writes::default(),
             occupancy: occupancy::Live::default(),
             work_inbox,
             open_with: |path| open::open(path.as_os_str()),

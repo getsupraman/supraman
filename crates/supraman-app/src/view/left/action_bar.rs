@@ -1,8 +1,7 @@
-//! The sidebar's action bar: add, expand and collapse, stopped sessions, refresh, the CLI warning, the busy limit, Settings.
+//! The sidebar's action bar: add, expand and collapse, stopped sessions, refresh, the CLI warning, Settings.
 
 use supraman_ui::tokens;
 use super::*;
-use supraman_ui::controls::stepper::stepper;
 
 impl FleetView {
     pub(super) fn render_action_bar(&self, hidden_stopped: usize, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -48,7 +47,6 @@ impl FleetView {
                 tinted_button(hits, "cli-warning", Icon::Warning, w, false, status.warning)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings_at(Some(page::ABOUT), cx)))
             }))
-            .child(self.busy_limit(cx))
             .child(
                 icon_button(hits, "bar-settings", Icon::Settings, "Settings (Ctrl+,)", false, cx)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings(cx))),
@@ -87,18 +85,5 @@ impl FleetView {
             this.show_stopped = !this.show_stopped;
             cx.notify();
         }))
-    }
-
-    fn busy_limit(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let n = self.polled.max_working;
-        let busy_tip: SharedString = format!(
-            "At most {n} session(s) of this Supraman working at once, across its folders; launches wait while it is reached. 0 pauses them all. Another Supraman's sessions are not counted."
-        )
-        .into();
-        let limit = stepper(&self.hits, "busy", format!("busy ≤ {n}"), None, |this: &mut Self, by, _, cx| {
-            let n = this.polled.max_working;
-            this.set_max_working(if by < 0 { n.saturating_sub(1) } else { n + 1 }, cx);
-        }, cx);
-        div().id("busy-limit").flex_none().child(limit).tooltip(Tooltip::text(busy_tip))
     }
 }

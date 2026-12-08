@@ -106,8 +106,6 @@ impl Fixture {
 
 struct TestHost<'a> {
     store: &'a MemoryStore,
-    busy: VecDeque<bool>,
-    busy_asked: usize,
     slept: Vec<Duration>,
     now: i64,
     gates: Vec<Option<String>>,
@@ -122,18 +120,13 @@ impl<'a> TestHost<'a> {
     }
 
     fn at(f: &'a Fixture, now: i64) -> Self {
-        Self { store: &f.store, busy: VecDeque::new(), busy_asked: 0, slept: Vec::new(), now, gates: Vec::new(), ends: VecDeque::new(), ended: 0 }
+        Self { store: &f.store, slept: Vec::new(), now, gates: Vec::new(), ends: VecDeque::new(), ended: 0 }
     }
 }
 
 impl Host for TestHost<'_> {
     fn store(&self) -> &dyn SecretStore {
         self.store
-    }
-
-    fn busy(&mut self, _home: &Path) -> Result<bool, String> {
-        self.busy_asked += 1;
-        Ok(self.busy.pop_front().unwrap_or(false))
     }
 
     fn sleep(&mut self, d: Duration) {
@@ -249,17 +242,16 @@ fn fire_exit_1_and_a_timeout_record_failed_with_the_stderr_tail() {
     assert!(stderr.contains("before the wait"), "{stderr:?}");
 }
 
-/// A script action has no session: 0 and 10 are both ok, and it waits for no budget slot.
+/// A script action has no session: 0 and 10 are both ok.
 #[test]
 fn fire_a_script_action_records_ok_for_0_and_10() {
     let f = fixture();
     f.add_approved(script_schedule("zero", "exit0.cmd", ActionKind::Script));
     f.add_approved(script_schedule("ten", "gate.cmd", ActionKind::Script));
     let mut host = TestHost::new(&f);
-    host.busy.extend([true; 100]);
     assert_eq!(run_now(&f, "zero", &mut host).outcome, Some(Outcome::Ok));
     assert_eq!(run_now(&f, "ten", &mut host).outcome, Some(Outcome::Ok));
-    assert!(host.gates.is_empty() && host.busy_asked == 0 && host.slept.is_empty());
+    assert!(host.gates.is_empty() && host.slept.is_empty());
 }
 
 #[test]
@@ -424,26 +416,6 @@ fn fire_restart_interrupts_the_running_script() {
         assert_eq!((owner.outcome, owner.why.as_str(), owner.exit), (Some(Outcome::Interrupted), "restarted", 1));
         assert_eq!(restarter.outcome, Some(Outcome::NothingToDo), "the second run finds the marker and exits 0");
     });
-}
-
-/// Step 4: a full budget is asked once a minute; after 30 minutes the fire is skipped as busy.
-#[test]
-fn fire_waits_for_a_budget_slot_once_a_minute_then_skips_busy() {
-    let f = fixture();
-    f.add_approved(script_schedule("gate", "exit0.cmd", ActionKind::ScriptThenSession));
-    let mut host = TestHost::new(&f);
-    host.busy.extend([true, true]);
-    assert_eq!(run_now(&f, "gate", &mut host).outcome, Some(Outcome::NothingToDo));
-    assert_eq!(host.slept, [fire::BUDGET_POLL; 2]);
-    assert_eq!(fire::BUDGET_POLL, Duration::from_secs(60));
-
-    let mut host = TestHost::new(&f);
-    host.busy.extend([true; 100]);
-    let report = run_now(&f, "gate", &mut host);
-    assert_eq!((report.outcome, report.exit), (Some(Outcome::Skipped), 0));
-    assert!(report.why.starts_with("busy"), "{report:?}");
-    assert_eq!(host.slept.iter().sum::<Duration>(), Duration::from_secs(30 * 60));
-    assert!(!f.records(report.run.as_deref().unwrap()).iter().any(|e| matches!(e, RunEvent::Stage(_))));
 }
 
 /// Step 3: with catch_up = skip, a task's start more than 10 minutes late is skipped as missed; Run now is not.

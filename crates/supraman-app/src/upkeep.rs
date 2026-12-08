@@ -86,14 +86,8 @@ pub fn write_role_template(home: &Path, plugin_dir: &Path, role: &str) -> anyhow
     Ok(())
 }
 
-pub fn set_max_working(home: &Path, max_working: usize) -> anyhow::Result<()> {
-    Settings::update(home, |settings| settings.sessions.max_working = max_working)?;
-    Ok(())
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct Report {
-    pub max_working: usize,
     pub terminal: supraman_core::TerminalSettings,
     pub errors: Vec<String>,
     /// Why no `claude --bg` from here can reach the background service.
@@ -237,7 +231,6 @@ impl Upkeep {
             report.errors.push(format!("Cannot read the settings, using the defaults: {e}"));
             Settings::default()
         });
-        report.max_working = settings.sessions.max_working;
         report.terminal = settings.terminal;
         if self.pruned_at.is_none_or(|at| now - at >= PRUNE_EVERY) {
             self.pruned_at = Some(now);
@@ -312,12 +305,11 @@ mod tests {
     #[test]
     fn an_unreachable_service_is_reported_and_checked_at_most_every_interval() {
         let home = tempfile::tempdir().unwrap();
-        set_max_working(home.path(), 1).unwrap();
         let mut s = Upkeep::new(home.path().to_path_buf());
         s.daemon = DaemonWatch::new(counted_mismatch);
         let t0 = 1_800_000_000_000;
         let report = s.tick(&[], t0);
-        assert_eq!((report.max_working, report.daemon_hold.as_deref()), (1, Some("runs as administrator")));
+        assert_eq!(report.daemon_hold.as_deref(), Some("runs as administrator"));
         assert!(report.errors.is_empty(), "{report:?}");
         assert_eq!(CHECKS.load(Ordering::SeqCst), 1);
         s.tick(&[], t0 + 2_000);

@@ -53,7 +53,7 @@ async fn collapse_expand_all(view: &Entity<FleetView>, open_rows: usize, cx: &mu
 
 pub async fn action_bar(view: &Entity<FleetView>, cx: &mut AsyncWindowContext) -> anyhow::Result<String> {
     let mut sizes = Vec::new();
-    for key in ICONS.iter().chain(&["toggle-stopped", "busy-dec", "busy-inc"]) {
+    for key in ICONS.iter().chain(&["toggle-stopped"]) {
         let b = until(view, cx, WITHIN, &format!("{key} painted"), |v| bounds(v, key)).await?;
         sizes.push((*key, b));
     }
@@ -81,12 +81,6 @@ pub async fn action_bar(view: &Entity<FleetView>, cx: &mut AsyncWindowContext) -
     click(view, "toggle-stopped", cx).await?;
     until(view, cx, WITHIN, "the stopped toggle flips back", |v| (v.show_stopped == shown).then_some(())).await?;
 
-    let busy = view.read_with(cx, |v, _| v.polled.max_working);
-    // the default is the upper bound (MAX_WORKING_LIMIT): lower first
-    click(view, "busy-dec", cx).await?;
-    until(view, cx, WITHIN, "busy − lowers the limit", |v| (v.polled.max_working + 1 == busy).then_some(())).await?;
-    click(view, "busy-inc", cx).await?;
-    until(view, cx, WITHIN, "busy + raises it back", |v| (v.polled.max_working == busy).then_some(())).await?;
 
     let position = view
         .read_with(cx, |v, _| bounds(v, "collapse-all"))
@@ -127,7 +121,7 @@ pub async fn action_bar(view: &Entity<FleetView>, cx: &mut AsyncWindowContext) -
 
     Ok(format!(
         "action bar: {} icons {:.0}×{:.0} px on one line; collapse all hid {open_rows} repo row(s), expand all restored them; \
-         {counted}; stopped toggle and busy ±1 (from {busy}) round-tripped; Settings opened, About shown; {modal}; {closed}",
+         {counted}; stopped toggle round-tripped; Settings opened, About shown; {modal}; {closed}",
         ICONS.len(),
         f32::from(first.size.width),
         f32::from(first.size.height),

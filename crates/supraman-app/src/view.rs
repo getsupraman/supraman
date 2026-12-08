@@ -134,7 +134,6 @@ pub(crate) const MIN_LEFT_WIDTH: Pixels = px(280.);
 const MIN_RIGHT_WIDTH: Pixels = px(320.);
 /// The daemon may respawn a background session by itself (~12 s after a death mid-turn); a second resume would run a second process.
 const RESUME_GRACE_MS: i64 = 30_000;
-pub const MAX_WORKING_LIMIT: usize = 20;
 
 const INBOX_MAX_SHARE: f32 = 0.25;
 
@@ -164,7 +163,6 @@ pub struct FleetView {
     pub setup_notices: Vec<String>,
     pub action_error: Option<String>,
     pub(crate) settings_window: Option<WindowHandle<SettingsView>>,
-    writes: writes::Writes,
     occupancy: occupancy::Live,
     pub work_inbox: Entity<WorkInbox>,
     pub open_with: fn(&Path) -> Result<(), String>,
@@ -458,9 +456,6 @@ impl FleetView {
     }
 
     fn apply_report(&mut self, report: Report) {
-        if self.writes.max.report_counts() {
-            self.polled.max_working = report.max_working;
-        }
         self.term_look.shell_default.ticked(report.terminal);
         self.polled.upkeep_errors = report.errors;
         supraman_ui::surfaces::notices::keep_dismissed(&mut self.polled.upkeep_dismissed, &self.polled.upkeep_errors);
@@ -507,33 +502,6 @@ impl FleetView {
             own_prefix: self.own_prefix.as_deref(),
         };
         fleet::build(&self.listed.entries, &self.sessions, now, self.show_stopped, &sup)
-    }
-
-    /// Shown at once; written to `settings.toml` behind it, each write after the one set before it.
-    pub fn set_max_working(&mut self, max_working: usize, cx: &mut Context<Self>) {
-        let max_working = max_working.min(MAX_WORKING_LIMIT);
-        let Some(home) = self.home.clone() else {
-            self.action_error = Some("Cannot save the busy-session limit: no Supraman home".into());
-            cx.notify();
-            return;
-        };
-        self.polled.max_working = max_working;
-        let generation = self.writes.max.set();
-        let previous = self.writes.max.serial.previous();
-        let task = cx.spawn(async move |this, cx| {
-            if let Some(previous) = previous {
-                previous.await;
-            }
-            let saved = cx.background_executor().spawn(async move { upkeep::set_max_working(&home, max_working) }).await;
-            this.update(cx, |this, cx| {
-                this.writes.max.landed(generation);
-                this.action_error = saved.err().map(|e| format!("Cannot save the busy-session limit: {e:#}"));
-                cx.notify();
-            })
-            .ok();
-        });
-        self.writes.max.serial.push(task);
-        cx.notify();
     }
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {

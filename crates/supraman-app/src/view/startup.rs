@@ -154,7 +154,6 @@ impl FleetView {
     }
 
     fn applied_poll(&mut self, refresh: Refresh, cx: &mut Context<Self>) {
-        self.writes.max.tick_starts();
         self.apply(refresh, cx);
         self.refresh_details(cx);
         self.read_tab_branches(cx);

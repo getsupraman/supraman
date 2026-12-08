@@ -9,7 +9,6 @@ use toml::{Table, Value};
 use crate::shells::ShellSetting;
 use crate::{CoreError, Result};
 
-pub const DEFAULT_MAX_WORKING: usize = 20;
 /// `[terminal] font_size` when unset or invalid, and Ctrl+0's size.
 pub const DEFAULT_TERMINAL_FONT_SIZE: u32 = 14;
 /// The bounds `[terminal] font_size` is clamped to; `supraman_ui::term_element`'s MIN/MAX_FONT_SIZE.
@@ -22,14 +21,14 @@ pub const TERMINAL_FONT_PREFERENCE: [&str; 3] = ["Cascadia Code", "Cascadia Mono
 pub trait Section: Serialize + DeserializeOwned + Default {
     const KEY: &'static str;
     const FIELDS: &'static [&'static str];
+    /// Keys read and dropped without a notice.
+    const RETIRED: &'static [&'static str] = &[];
 }
 
-/// `[sessions]`: what Supraman's sessions launch with and how many may work at once.
+/// `[sessions]`: what Supraman's sessions launch with and how its tabs reopen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionSettings {
-    /// Most of this home's `fm-` sessions mid-turn at once, across its folders.
-    pub max_working: usize,
     /// More `--plugin-dir`s every launch gets after Supraman's own; edited in the file, the app only shows them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extra_plugin_dirs: Vec<PathBuf>,
@@ -51,7 +50,6 @@ fn is_true(b: &bool) -> bool {
 impl Default for SessionSettings {
     fn default() -> Self {
         Self {
-            max_working: DEFAULT_MAX_WORKING,
             extra_plugin_dirs: Vec::new(),
             run_as_admin: false,
             reopen_tabs: true,
@@ -62,8 +60,9 @@ impl Default for SessionSettings {
 
 impl Section for SessionSettings {
     const KEY: &'static str = "sessions";
-    const FIELDS: &'static [&'static str] =
-        &["max_working", "extra_plugin_dirs", "run_as_admin", "reopen_tabs", "resume_tabs_on_click"];
+    const FIELDS: &'static [&'static str] = &["extra_plugin_dirs", "run_as_admin", "reopen_tabs", "resume_tabs_on_click"];
+    // accepted until 0.1.24
+    const RETIRED: &'static [&'static str] = &["max_working"];
 }
 
 /// `[appearance]`: the theme.
@@ -405,6 +404,9 @@ fn take<S: Section>(table: &mut Table, path: &Path, notices: &mut Vec<String>) -
             Table::new()
         }
     };
+    for key in S::RETIRED {
+        own.remove(*key);
+    }
     let mut known = Table::new();
     for key in S::FIELDS {
         let Some(value) = own.remove(*key) else { continue };
@@ -435,7 +437,6 @@ mod tests {
     fn every_key_set() -> Settings {
         Settings {
             sessions: SessionSettings {
-                max_working: 1,
                 extra_plugin_dirs: vec![r"C:\x\plugins\rlarch".into()],
                 run_as_admin: true,
                 reopen_tabs: false,
@@ -527,7 +528,7 @@ check = false
 theme = "VS Code Dark Modern"
 
 [sessions]
-max_working = 20
+run_as_admin = true
 
 [window]
 left_width = 531
@@ -538,7 +539,7 @@ url = "https://workman.example"
         let (s, notices) = load_text(home.path(), today);
         assert!(notices.is_empty(), "{notices:?}");
         assert_eq!(s.appearance.theme.as_deref(), Some("VS Code Dark Modern"));
-        assert_eq!((s.sessions.max_working, s.window.left_width), (20, Some(531)));
+        assert_eq!((s.sessions.run_as_admin, s.window.left_width), (true, Some(531)));
         assert_eq!(s.other.keys().collect::<Vec<_>>(), ["workman"], "a former [workman] url is kept, never read");
         s.save(home.path()).unwrap();
         assert_eq!(saved(home.path()), today.parse::<Table>().unwrap());
@@ -549,10 +550,10 @@ url = "https://workman.example"
     #[test]
     fn a_key_outside_a_table_is_a_notice_and_the_rest_of_the_file_stands() {
         let home = tempfile::tempdir().unwrap();
-        let (s, notices) = load_text(home.path(), "max_working = 9\nworkstate_env = 'C:/x/.env'\n\n[sessions]\nmax_working = 4\n\n[gitman]\nfetch = true\n");
-        assert_eq!(s.sessions.max_working, 4);
+        let (s, notices) = load_text(home.path(), "reopen_tabs = false\nworkstate_env = 'C:/x/.env'\n\n[sessions]\nrun_as_admin = true\n\n[gitman]\nfetch = true\n");
+        assert!(s.sessions.run_as_admin && s.sessions.reopen_tabs);
         assert_eq!(notices.len(), 2, "{notices:?}");
-        assert!(notices.iter().any(|n| n.ends_with("max_working is not in a table; it is ignored")), "{notices:?}");
+        assert!(notices.iter().any(|n| n.ends_with("reopen_tabs is not in a table; it is ignored")), "{notices:?}");
         assert!(notices.iter().any(|n| n.ends_with("workstate_env is not in a table; it is ignored")), "{notices:?}");
         assert!(notices.iter().all(|n| n.contains("settings.toml")), "{notices:?}");
         let (s, _) = load_text(home.path(), "theme = \"Supraman Dark\"\nleft_width = 300\n");
@@ -598,8 +599,8 @@ url = "https://workman.example"
     #[test]
     fn a_bad_section_falls_back_alone() {
         let home = tempfile::tempdir().unwrap();
-        let (s, notices) = load_text(home.path(), "terminal = 5\nwindow = \"wide\"\n\n[sessions]\nmax_working = 3\n\n[appearance]\ntheme = \"Supraman Dark\"\n");
-        assert_eq!((s.sessions.max_working, s.appearance.theme.as_deref()), (3, Some("Supraman Dark")));
+        let (s, notices) = load_text(home.path(), "terminal = 5\nwindow = \"wide\"\n\n[sessions]\nrun_as_admin = true\n\n[appearance]\ntheme = \"Supraman Dark\"\n");
+        assert_eq!((s.sessions.run_as_admin, s.appearance.theme.as_deref()), (true, Some("Supraman Dark")));
         assert_eq!((s.terminal.clone(), s.window.clone()), (TerminalSettings::default(), WindowSettings::default()));
         assert_eq!(notices.len(), 2, "{notices:?}");
         assert!(notices.iter().any(|n| n.ends_with("[terminal] is not a table; its defaults are used")), "{notices:?}");
@@ -613,10 +614,27 @@ url = "https://workman.example"
     fn partial_file_keeps_defaults() {
         let home = tempfile::tempdir().unwrap();
         let (s, _) = load_text(home.path(), "[sessions]\nrun_as_admin = true\n");
-        assert_eq!(s.sessions.max_working, DEFAULT_MAX_WORKING);
+        assert!(s.sessions.run_as_admin && s.sessions.reopen_tabs);
         assert!(s.sessions.extra_plugin_dirs.is_empty());
-        fs::write(Settings::path(home.path()), "[sessions]\nmax_working = = 3").unwrap();
+        fs::write(Settings::path(home.path()), "[sessions]\nrun_as_admin = = true").unwrap();
         assert!(matches!(Settings::load(home.path()), Err(CoreError::Parse { .. })), "not TOML at all");
+    }
+
+    #[test]
+    fn a_retired_sessions_max_working_loads_quietly_keeps_the_other_sessions_keys_and_is_dropped_on_save() {
+        let home = tempfile::tempdir().unwrap();
+        for value in ["20", "\"many\""] {
+            let text = format!("[sessions]\nmax_working = {value}\nrun_as_admin = true\nreopen_tabs = false\nextra_plugin_dirs = ['C:/x/plugins']\n");
+            let (s, notices) = load_text(home.path(), &text);
+            assert!(notices.is_empty(), "{value}: {notices:?}");
+            let kept = (s.sessions.run_as_admin, s.sessions.reopen_tabs, s.sessions.extra_plugin_dirs.clone());
+            assert_eq!(kept, (true, false, vec![PathBuf::from("C:/x/plugins")]), "{value}");
+            assert!(s.other.is_empty(), "{value}: {:?}", s.other);
+            s.save(home.path()).unwrap();
+            let file = saved(home.path());
+            assert!(!file["sessions"].as_table().unwrap().contains_key("max_working"), "{value}: {file:?}");
+            assert_eq!(Settings::load_with_notices(home.path()).unwrap(), (s, Vec::new()), "{value}");
+        }
     }
 
     #[test]
@@ -636,16 +654,16 @@ url = "https://workman.example"
         let home = tempfile::tempdir().unwrap();
         let load = |text: &str| load_text(home.path(), text).0;
         assert_eq!(Settings::default().terminal.font_size(), DEFAULT_TERMINAL_FONT_SIZE);
-        assert_eq!(load("[sessions]\nmax_working = 2\n").terminal.font_size(), 14, "missing");
+        assert_eq!(load("[sessions]\nrun_as_admin = true\n").terminal.font_size(), 14, "missing");
         assert_eq!(load("[terminal]\nfont_size = 18\n").terminal.font_size(), 18);
         assert_eq!(load("[terminal]\nfont_size = 17.6\n").terminal.font_size(), 18, "a float is rounded");
         assert_eq!(load("[terminal]\nfont_size = 1\n").terminal.font_size(), MIN_TERMINAL_FONT_SIZE);
         assert_eq!(load("[terminal]\nfont_size = -3\n").terminal.font_size(), MIN_TERMINAL_FONT_SIZE);
         assert_eq!(load("[terminal]\nfont_size = 500\n").terminal.font_size(), MAX_TERMINAL_FONT_SIZE);
         for bad in ["\"big\"", "true", "[14]", "nan"] {
-            let s = load(&format!("[sessions]\nmax_working = 2\n\n[terminal]\nfont_size = {bad}\n"));
+            let s = load(&format!("[sessions]\nrun_as_admin = true\n\n[terminal]\nfont_size = {bad}\n"));
             assert_eq!(s.terminal.font_size(), 14, "{bad} is invalid");
-            assert_eq!(s.sessions.max_working, 2, "{bad} does not cost the rest of the file");
+            assert!(s.sessions.run_as_admin, "{bad} does not cost the rest of the file");
         }
     }
 
@@ -705,9 +723,9 @@ url = "https://workman.example"
         assert_eq!(s.terminal.font_family.as_deref(), Some("Consolas"));
         assert!(!s.terminal.ligatures());
         for bad in ["font_family = 12\nligatures = \"yes\"", "font_family = [\"x\"]\nligatures = 0"] {
-            let s = load(&format!("[sessions]\nmax_working = 3\n\n[terminal]\n{bad}\n"));
+            let s = load(&format!("[sessions]\nrun_as_admin = true\n\n[terminal]\n{bad}\n"));
             assert_eq!((s.terminal.font_family.as_deref(), s.terminal.ligatures()), (None, true), "{bad}");
-            assert_eq!(s.sessions.max_working, 3, "{bad} does not cost the rest of the file");
+            assert!(s.sessions.run_as_admin, "{bad} does not cost the rest of the file");
         }
 
         let mut s = Settings::default();
@@ -739,8 +757,8 @@ url = "https://workman.example"
             assert_eq!(s.terminal.shell_args, ["--login", "-i"]);
         }
         for bad in ["'bash'", "'wsl:'", "3", "['cmd']"] {
-            let (s, notices) = load_text(home.path(), &format!("[sessions]\nmax_working = 3\n\n[terminal]\nshell = {bad}\nfont_size = 18\n"));
-            assert_eq!((s.terminal.shell(), s.terminal.font_size(), s.sessions.max_working), (ShellSetting::Auto, 18, 3), "{bad}");
+            let (s, notices) = load_text(home.path(), &format!("[sessions]\nrun_as_admin = true\n\n[terminal]\nshell = {bad}\nfont_size = 18\n"));
+            assert_eq!((s.terminal.shell(), s.terminal.font_size(), s.sessions.run_as_admin), (ShellSetting::Auto, 18, true), "{bad}");
             assert_eq!(notices.len(), 1, "{bad}: {notices:?}");
             assert!(notices[0].contains("terminal.shell is not valid"), "{bad}: {notices:?}");
         }
@@ -762,13 +780,13 @@ url = "https://workman.example"
         let home = tempfile::tempdir().unwrap();
         let (s, notices) = load_text(
             home.path(),
-            "[sessions]\nmax_working = \"many\"\nrun_as_admin = \"yes\"\n\n[window]\nleft_width = 300\n",
+            "[sessions]\nreopen_tabs = \"many\"\nrun_as_admin = \"yes\"\n\n[window]\nleft_width = 300\n",
         );
-        assert_eq!(s.sessions.max_working, DEFAULT_MAX_WORKING);
+        assert!(s.sessions.reopen_tabs);
         assert!(!s.sessions.run_as_admin);
         assert_eq!(s.window.left_width, Some(300));
         assert_eq!(notices.len(), 2, "{notices:?}");
-        assert!(notices.iter().any(|n| n.contains("sessions.max_working is not valid")), "{notices:?}");
+        assert!(notices.iter().any(|n| n.contains("sessions.reopen_tabs is not valid")), "{notices:?}");
         assert!(notices.iter().any(|n| n.contains("sessions.run_as_admin is not valid")), "{notices:?}");
         assert!(notices.iter().all(|n| n.contains("settings.toml") && !n.contains('\n')), "{notices:?}");
         assert_eq!(Settings::load(home.path()).unwrap(), s);

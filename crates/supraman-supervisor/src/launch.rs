@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use supraman_claude::{Claude, Health, LaunchSpec, Session, SessionState, Status};
+use supraman_claude::{Claude, Health, LaunchSpec, Session};
 use supraman_core::home::SessionEnv;
 use supraman_core::{AGENTS_SERVER, FM_PREFIX};
 
@@ -25,21 +25,6 @@ pub struct BgSession {
 /// A row with a pid, or one whose health says it runs or waits on a prompt.
 pub fn is_live(s: &Session, now: Millis) -> bool {
     s.pid.is_some() || matches!(s.health(now), Health::Running | Health::Blocked { .. })
-}
-
-/// `status=busy`: a session waiting for messages stays `state=working` with `status=idle` (LEARNINGS m3/2).
-/// Only a live row with no `status` yet (right after `--bg`) falls back to `state=working`.
-pub fn mid_turn(s: &Session, now: Millis) -> bool {
-    is_live(s, now)
-        && match &s.status {
-            Some(status) => *status == Status::Busy,
-            None => s.state == Some(SessionState::Working),
-        }
-}
-
-/// Live `fm-` rows that are mid-turn: what `[sessions] max_working` caps.
-pub fn working<'a>(observed: impl IntoIterator<Item = &'a Session>, now: Millis) -> usize {
-    observed.into_iter().filter(|s| s.name.starts_with(FM_PREFIX) && mid_turn(s, now)).count()
 }
 
 /// An `fm-` session that names none of `own` (`fm-<own>-…`, a folder key of this home's schedules): another

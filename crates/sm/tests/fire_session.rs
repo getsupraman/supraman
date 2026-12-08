@@ -229,10 +229,6 @@ impl Host for TestHost<'_> {
         &self.f.store
     }
 
-    fn busy(&mut self, _home: &Path) -> Result<bool, String> {
-        Ok(false)
-    }
-
     fn sleep(&mut self, d: Duration) {
         SessionHost::sleep(self, d);
     }

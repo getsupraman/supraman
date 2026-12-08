@@ -2,12 +2,6 @@
 
 use futures::FutureExt as _;
 
-/// A poll's report gives way to these ([`MaxWrites`]).
-#[derive(Default)]
-pub(super) struct Writes {
-    pub(super) max: MaxWrites,
-}
-
 /// Writes each started only after the one before it has finished, so they land in the order made.
 #[derive(Default)]
 pub(crate) struct Serial(Option<futures::future::Shared<futures::future::LocalBoxFuture<'static, ()>>>);
@@ -22,58 +16,9 @@ impl Serial {
     }
 }
 
-/// A tick's limit counts only when no write is pending and the tick started after the last one landed, so a stale read never undoes a click.
-#[derive(Default)]
-pub(super) struct MaxWrites {
-    pub(super) serial: Serial,
-    set: u64,
-    landed: u64,
-    tick_saw: u64,
-}
-
-impl MaxWrites {
-    pub(super) fn set(&mut self) -> u64 {
-        self.set += 1;
-        self.set
-    }
-
-    pub(super) fn landed(&mut self, generation: u64) {
-        self.landed = self.landed.max(generation);
-    }
-
-    pub(super) fn tick_starts(&mut self) {
-        self.tick_saw = self.landed;
-    }
-
-    pub(super) fn report_counts(&self) -> bool {
-        self.landed == self.set && self.tick_saw == self.landed
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_poll_report_never_undoes_a_busy_limit_set_since_its_tick_started() {
-        let mut w = MaxWrites::default();
-        w.tick_starts();
-        assert!(w.report_counts(), "nothing set: the report is the file's value");
-        let one = w.set();
-        assert!(!w.report_counts(), "set, not yet written");
-        w.tick_starts();
-        w.landed(one);
-        assert!(!w.report_counts(), "this tick read the file before the write landed");
-        let two = w.set();
-        w.tick_starts();
-        assert!(!w.report_counts(), "a second set is pending");
-        w.landed(two);
-        assert!(!w.report_counts());
-        w.tick_starts();
-        assert!(w.report_counts(), "a tick started after the last write landed");
-        w.landed(one);
-        assert!(w.report_counts(), "an older generation never moves it back");
-    }
 
     #[test]
     fn a_send_starts_only_after_the_one_queued_before_it_has_finished() {
