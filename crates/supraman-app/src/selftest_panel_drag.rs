@@ -1,11 +1,11 @@
 //! `--selftest` step 7f+: a shell tab with a Git panel; the panel's title bar dragged to the strip, then its tab onto the
-//! shell's right edge through gpui's real drag, the dock's ghost and the placed panel read from the hit keys. The drop
+//! shell's right edge through gpui's real drag, the dock's ghost once held and the placed panel read from the hit keys. The drop
 //! rules are `view::panel_drop`'s tests; a unit test has no window whose drag paints the ghost between move and release.
 
 use std::time::Duration;
 
-use anyhow::{anyhow, bail};
-use gpui::{AsyncWindowContext, Bounds, Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, point};
+use anyhow::bail;
+use gpui::{AsyncWindowContext, Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, point};
 
 use crate::selftest::{drawn, home, scrolled_into_view, until, wait_for_tab_terminal};
 use crate::view::FleetView;
@@ -48,7 +48,8 @@ async fn steps(view: &Entity<FleetView>, repo: &std::path::Path, cx: &mut AsyncW
     let right_edge = point(content.right() - content.size.width * 0.08, content.center().y);
     let from = scrolled_into_view(view, &format!("tab-{git}"), cx).await?.center();
     drag(from, right_edge, cx).await?;
-    let ghost = hit(view, &format!("dock-{shell}-ghost"), cx).ok_or_else(|| anyhow!("no ghost over the shell's right edge"));
+    let key = format!("dock-{shell}-ghost");
+    let ghost = until(view, cx, WITHIN, "the ghost over the shell's right edge once held", |v| v.hits.borrow().get(&key).map(|h| h.bounds)).await;
     crate::selftest_manage::shot("dk9-panel-drag-ghost", cx).await;
     release(right_edge, cx)?;
     let ghost = ghost?;
@@ -65,10 +66,6 @@ async fn steps(view: &Entity<FleetView>, repo: &std::path::Path, cx: &mut AsyncW
         bail!("the placed Git panel at {placed:?} is not the right half of {content:?}");
     }
     Ok(format!("the Git panel's title bar let go on the strip became tab {git} after {shell}; its tab let go on the shell's right edge painted the ghost at {ghost:?}, then the panel at {placed:?}"))
-}
-
-fn hit(view: &Entity<FleetView>, key: &str, cx: &mut AsyncWindowContext) -> Option<Bounds<Pixels>> {
-    view.read_with(cx, |v, _| v.hits.borrow().get(key).map(|h| h.bounds))
 }
 
 /// Left button down at `from` and moved in steps to `to`, held there once drawn.
