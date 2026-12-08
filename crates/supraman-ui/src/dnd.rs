@@ -125,13 +125,25 @@ struct Drag {
     half: Option<Edge>,
     /// The drop zones painted `drop_over` since the pointer last moved.
     lit: Vec<SharedString>,
-    /// The zoned target the pointer is over, the zone it accepts there and the payload.
-    zone: Option<(SharedString, Zone, Rc<dyn Any>)>,
+    /// The zoned target the pointer is over, its zone there and the payload.
+    zone: Option<Over>,
+    /// Counts the zones entered, so a hold's timer knows the zone it was started for.
+    entered: u64,
     scroll: Option<Scroll>,
     _esc: Option<Subscription>,
 }
 
 impl Global for Drag {}
+
+struct Over {
+    key: SharedString,
+    zone: Zone,
+    payload: Rc<dyn Any>,
+    accepted: bool,
+    /// An accepted centre at once, an edge once the pointer rested there [`tokens::motion::DROP_HOLD`].
+    held: bool,
+    entered: u64,
+}
 
 /// Esc cancels a drag: nothing is dropped and nothing changes. Once, at start.
 pub fn init(cx: &mut App) {
@@ -221,14 +233,17 @@ pub struct DropZone<E> {
     key: Option<SharedString>,
 }
 
-/// The zone of the zoned target under `key` that a payload of `P` hovers and the target accepts, with that payload.
+/// The zone of the zoned target under `key` that a payload of `P` hovers and the target accepts, with that payload; an edge
+/// only once held there [`tokens::motion::DROP_HOLD`].
 pub fn zone_over<P: Clone + 'static>(key: &str, cx: &App) -> Option<(Zone, P)> {
     under_way(cx)?;
-    let (k, zone, payload) = cx.try_global::<Drag>()?.zone.as_ref()?;
-    if k != key {
-        return None;
-    }
-    payload.downcast_ref::<P>().map(|p| (*zone, p.clone()))
+    let over = cx.try_global::<Drag>()?.zone.as_ref().filter(|o| o.key == key && o.held)?;
+    over.payload.downcast_ref::<P>().map(|p| (over.zone, p.clone()))
+}
+
+/// Whether the pointer rests in an accepted edge not held yet, so the target still answers as its centre.
+pub fn holding(cx: &App) -> bool {
+    under_way(cx).is_some() && cx.try_global::<Drag>().is_some_and(|d| d.zone.as_ref().is_some_and(|o| o.accepted && !o.held))
 }
 
 /// Whether the drop zone under `key` painted `drop_over` for the drag under way since the pointer last moved.
@@ -276,7 +291,8 @@ impl<E: InteractiveElement + Styled> DropZone<E> {
 
     /// A target by the pointer's [`Zone`] in it, with no look of its own: `accepts` says which zones take a payload, read
     /// with [`zone_over`] while it hovers one; let go there, `on_drop` gets the zone, once, also when no move came over it
-    /// since it was painted.
+    /// since it was painted. An edge counts once the pointer rested in it [`tokens::motion::DROP_HOLD`]; let go before, it
+    /// is the centre.
     pub fn zoned<P: Clone + 'static>(self, accepts: impl Fn(&P, Zone, &Window, &App) -> bool + 'static, on_drop: impl Fn(&P, Zone, &mut Window, &mut App) + 'static) -> Self
     where
         E: ParentElement,
@@ -291,20 +307,27 @@ impl<E: InteractiveElement + Styled> DropZone<E> {
             .child(canvas(move |b, _, _| kept.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
             .on_drag_move::<P>(move |e: &DragMoveEvent<P>, window, cx| {
                 let at = e.event.position;
-                let zone = e.bounds.contains(&at).then(|| zone_in(e.bounds, at)).filter(|z| accepts(e.drag(cx), *z, window, cx));
+                let zone = e.bounds.contains(&at).then(|| zone_in(e.bounds, at));
+                let accepted = zone.is_some_and(|z| accepts(e.drag(cx), z, window, cx));
                 let payload = zone.map(|_| Rc::new(e.drag(cx).clone()) as Rc<dyn Any>);
                 let drag = cx.default_global::<Drag>();
-                let was = drag.zone.as_ref().filter(|(k, ..)| *k == moved).map(|(_, z, _)| *z);
-                if was != zone {
-                    drag.zone = zone.zip(payload).map(|(z, p)| (moved.clone(), z, p));
+                let was = drag.zone.as_ref().filter(|o| o.key == moved).map(|o| (o.zone, o.accepted));
+                if was != zone.map(|z| (z, accepted)) {
+                    drag.entered += 1;
+                    let entered = drag.entered;
+                    drag.zone = zone.zip(payload).map(|(zone, payload)| Over { key: moved.clone(), zone, payload, accepted, held: accepted && zone == Zone::Centre, entered });
+                    if accepted && zone.is_some_and(|z| z != Zone::Centre) {
+                        hold(entered, window, cx);
+                    }
                     window.refresh();
                 }
             })
             .on_drop::<P>(move |p, window, cx| {
                 let drag = cx.default_global::<Drag>();
                 let at = window.mouse_position();
-                let under = || painted.get().filter(|b| b.contains(&at)).map(|b| zone_in(b, at));
-                let Some(zone) = drag.zone.take_if(|(k, ..)| *k == dropped).map(|(_, z, _)| z).or_else(under) else { return };
+                let under = || painted.get().filter(|b| b.contains(&at)).map(|_| Zone::Centre);
+                let over = drag.zone.take_if(|o| o.key == dropped).map(|o| o.accepted.then_some(if o.held { o.zone } else { Zone::Centre }));
+                let Some(zone) = over.unwrap_or_else(under) else { return };
                 if takes(p, zone, window, cx) {
                     on_drop(p, zone, window, cx);
                 }
@@ -422,6 +445,23 @@ impl<P: Payload> Sortable<P> {
             }
         })
     }
+}
+
+/// Holds the zone entered `entered`th once the pointer rested in it [`tokens::motion::DROP_HOLD`].
+fn hold(entered: u64, window: &mut Window, cx: &mut App) {
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor().timer(tokens::motion::DROP_HOLD).await;
+            cx.update(|window, cx| {
+                let live = under_way(cx).is_some();
+                if let Some(over) = cx.default_global::<Drag>().zone.as_mut().filter(|o| live && o.entered == entered) {
+                    over.held = true;
+                    window.refresh();
+                }
+            })
+            .ok();
+        })
+        .detach();
 }
 
 /// Scrolls the drag's area by its last step each [`tokens::motion::EDGE_SCROLL`] until the drag ends or leaves the edge.

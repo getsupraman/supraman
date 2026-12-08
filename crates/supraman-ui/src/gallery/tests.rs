@@ -46,6 +46,7 @@ fn the_dock_probe_drags_onto_a_zone_that_paints_a_ghost(cx: &mut TestAppContext)
         let t = step as f32 / 8.;
         cx.simulate_mouse_move(from + (to - from) * t, Some(MouseButton::Left), Modifiers::none());
     }
+    cx.executor().advance_clock(crate::tokens::motion::DROP_HOLD);
     cx.run_until_parked();
     hits.borrow_mut().clear();
     cx.update(|window, _| window.refresh());

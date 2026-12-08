@@ -94,6 +94,11 @@ fn to(cx: &mut VisualTestContext, at: Point<Pixels>) {
     cx.run_until_parked();
 }
 
+fn held(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(tokens::motion::DROP_HOLD);
+    cx.run_until_parked();
+}
+
 fn release(cx: &mut VisualTestContext, at: Point<Pixels>) {
     cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     cx.run_until_parked();
@@ -143,6 +148,7 @@ fn a_payload_over_each_zone_paints_the_dropped_layouts_ghost_and_lands_there(cx:
                 let aim = hit(&host, &format!("dock-aim-{n}"), cx).expect("the slots are targets while a panel is dragged");
                 let at = inside(aim, zone);
                 to(cx, at);
+                held(cx);
                 repaint(&host, cx);
                 let ghost = hit(&host, &format!("dock-{GHOST}"), cx);
                 let case = format!("panel {p} over panel {target}'s {zone:?}");
@@ -182,6 +188,7 @@ fn esc_over_a_zone_paints_the_current_layout_and_changes_nothing(cx: &mut TestAp
     repaint(&host, cx);
     let at = inside(hit(&host, "dock-aim-0", cx).unwrap(), Zone::Left);
     to(cx, at);
+    held(cx);
     repaint(&host, cx);
     assert!(hit(&host, "dock-ghost", cx).is_some(), "the move's ghost");
     cx.simulate_keystrokes("escape");
@@ -239,9 +246,9 @@ fn a_divider_drag_and_a_close_reach_the_owner(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_payload_let_go_on_a_zone_no_move_reached_since_its_aims_painted_lands_by_where_it_is_let_go(cx: &mut TestAppContext) {
+fn a_payload_let_go_on_a_zone_no_move_reached_since_its_aims_painted_is_its_centres_drop(cx: &mut TestAppContext) {
     let (host, cx) = open(Layout::Leaf(1), cx);
-    for (zone, centred) in [(Zone::Centre, true), (Zone::Left, false)] {
+    for zone in [Zone::Centre, Zone::Left] {
         host.update(cx, |h, cx| {
             h.layout = Layout::Leaf(1);
             h.laid.clear();
@@ -255,10 +262,31 @@ fn a_payload_let_go_on_a_zone_no_move_reached_since_its_aims_painted_lands_by_wh
         let aim = hit(&host, "dock-aim-0", cx).expect("the dock of one's slot is a target while a panel is dragged");
         release(cx, inside(aim, zone));
         let (laid, got) = host.read_with(cx, |h, _| (h.laid.clone(), h.centred.clone()));
-        if centred {
-            assert_eq!((laid, got), (vec![], vec![(1, 3)]), "the centre's own drop");
-        } else {
-            assert_eq!(laid, [Layout::Leaf(1).drop(1, Zone::Left, 3).map(|d| match d { Dropped::Layout(l) => l, Dropped::Owner => unreachable!() }).unwrap()], "the left edge's layout");
-        }
+        assert_eq!((laid, got), (vec![], vec![(1, 3)]), "{zone:?}: no hold, the centre's own drop");
     }
+}
+
+#[gpui::test]
+fn an_edge_re_lays_the_dock_only_once_held_and_let_go_sooner_is_the_centres_drop(cx: &mut TestAppContext) {
+    let (host, cx) = open(two(), cx);
+    let start = hit(&host, "outside", cx).unwrap().center();
+    press(cx, start);
+    repaint(&host, cx);
+    let aim = hit(&host, "dock-aim-0", cx).unwrap();
+    let (bottom, top) = (inside(aim, Zone::Bottom), inside(aim, Zone::Top));
+    to(cx, bottom);
+    repaint(&host, cx);
+    assert_eq!(hit(&host, "dock-ghost", cx), None, "no ghost before the hold");
+    cx.executor().advance_clock(tokens::motion::DROP_HOLD / 2);
+    to(cx, top);
+    cx.executor().advance_clock(tokens::motion::DROP_HOLD / 2);
+    cx.run_until_parked();
+    repaint(&host, cx);
+    assert_eq!(hit(&host, "dock-ghost", cx), None, "another edge starts the hold again");
+    held(cx);
+    repaint(&host, cx);
+    assert!(hit(&host, "dock-ghost", cx).is_some(), "held, the ghost");
+    to(cx, bottom);
+    release(cx, bottom);
+    assert_eq!(host.read_with(cx, |h, _| (h.laid.clone(), h.centred.clone())), (vec![], vec![(1, 3)]), "let go before the hold: the centre's drop, the dock as it was");
 }

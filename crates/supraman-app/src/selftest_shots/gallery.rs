@@ -85,6 +85,8 @@ async fn probed(gallery: WindowHandle<Gallery>, section: Section, probe: &Probe,
                 let t = step as f32 / 8.;
                 pointer(gallery, Pointer::Drag(point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)), cx)?;
             }
+            let held = |cx: &mut AsyncWindowContext| cx.update(|_, cx| !supraman_ui::dnd::holding(cx)).ok().filter(|h| *h).map(|_| ());
+            crate::selftest::until_with(cx, Duration::from_secs(10), "the drag's hold", held).await?;
             frame(gallery, out, &name, cx).await?;
             gallery.update(cx, |_, window, cx| supraman_ui::dnd::cancel(window, cx))?;
             pointer(gallery, Pointer::Up(corner(gallery, cx)?), cx)?;

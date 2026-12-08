@@ -144,6 +144,8 @@ mod drags {
         let aim = painted(&view, &format!("dock-{tab}-aim-0"), cx);
         let right = point(aim.right() - aim.size.width * 0.1, aim.center().y);
         over(&view, right, cx);
+        cx.executor().advance_clock(supraman_ui::tokens::motion::DROP_HOLD);
+        draw(&view, cx);
         let ghost = hit(&view, &format!("dock-{tab}-ghost"), cx).expect("the ghost in the right half");
         assert!(ghost.left() > aim.center().x - px(2.), "the ghost takes the right half: {ghost:?} of {aim:?}");
         release(&view, right, cx);

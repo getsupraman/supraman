@@ -124,6 +124,8 @@ pub mod motion {
     pub const CARET_BLINK: Duration = Duration::from_millis(530);
     /// A drag resting near its area's edge scrolls it once per this.
     pub const EDGE_SCROLL: Duration = Duration::from_millis(16);
+    /// A drag rests this long in a dock slot's edge before it re-lays the dock; let go sooner, it drops on the centre.
+    pub const DROP_HOLD: Duration = Duration::from_millis(400);
 }
 
 /// The deferred layers, lowest first: each draws over every layer before it.

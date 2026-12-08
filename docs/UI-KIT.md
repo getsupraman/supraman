@@ -235,8 +235,10 @@ With two or more panels each slot wears a `bar::HEADER` title bar of the owner's
 no border or rule: a divider is the one line between two slices.
 Each current slot is a `dnd::DropZone::zoned` target (`<id>-aim-<n>`; a dock of one's while dragged), whose
 `Zone` is the pointer's edge band a quarter of the slot deep (`dnd::zone_in`), else its centre.
-Over a zone `drop` or `moved` accepts, the dock paints that resulting layout with the dragged panel's
-slot as the ghost (`<id>-ghost`, `dnd::look`), a release hands the owner that layout once, a refused
+An edge counts once the pointer rested in it `motion::DROP_HOLD` (`dnd::holding` until then); let go
+sooner, the drop is the centre's, so a quick release pastes and never re-lays the dock.
+Over a held zone `drop` or `moved` accepts, the dock paints that resulting layout with the dragged panel's
+slot as the ghost (`<id>-ghost`, `dnd::ghost`), a release hands the owner that layout once, a refused
 zone or Esc paints the current one, and `Centre` is the owner's `on_centre`. Hit keys `<id>-slot-<n>`,
 `<id>-title-<n>`, `<id>-close-<n>`, `n` the panel's place in the painted layout's `panels()`.
 
