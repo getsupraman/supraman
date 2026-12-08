@@ -49,3 +49,25 @@ fn sidebar_and_schedule_rows_take_their_hover_selection_and_open_fills_from_the_
     assert!(!fills_at(&view, "r-3", false, cx).contains(&hover), "and none once the pointer leaves");
     assert!(fills_at(&view, "r-4", false, cx).contains(&open), "a row under its open menu: the open role");
 }
+
+#[test]
+fn a_session_rows_look_bands_only_a_blocked_own_session_and_says_what_it_waits_for() {
+    use super::{Tints, session_look};
+    use supraman_claude::Health;
+    let tints = Tints { warning: gpui::red(), marked: gpui::blue(), hover: gpui::green() };
+    let parked = Health::Blocked { waiting_for: Some("permission prompt".into()) };
+
+    let blocked = session_look(&parked, false, false, tints);
+    assert_eq!(blocked.chrome, Chrome::new().band(Some(gpui::red().opacity(0.12))).hover_fill(gpui::red().opacity(0.18)));
+    assert_eq!(blocked.waiting_for.as_deref(), Some("waiting for: permission prompt"));
+    let shown = session_look(&parked, false, true, tints);
+    assert_eq!(shown.chrome, Chrome::new().band(Some(gpui::red().opacity(0.12))).hover_fill(gpui::green()), "its tab shown: the ghost hover over the band");
+
+    let foreign = session_look(&parked, true, false, tints);
+    assert_eq!(foreign.chrome, Chrome::new().hover_fill(gpui::green()), "another Supraman's session: no band");
+    assert_eq!(foreign.waiting_for.as_deref(), Some("waiting for: permission prompt"), "its words still shown");
+
+    let idle = session_look(&Health::Idle, false, false, tints);
+    assert_eq!(idle, super::SessionLook { chrome: Chrome::new().hover_fill(gpui::green()), waiting_for: None });
+    assert_eq!(session_look(&Health::Idle, false, true, tints).chrome, Chrome::new().band(Some(gpui::blue())).hover_fill(gpui::green()), "its tab shown: the marked fill");
+}

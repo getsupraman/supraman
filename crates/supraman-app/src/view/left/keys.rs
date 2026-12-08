@@ -103,6 +103,44 @@ pub(in crate::view) fn schedule_chrome(pending: bool, cx: &gpui::App) -> Chrome 
 }
 
 const PENDING_TINT: f32 = 0.08;
+const BLOCKED_TINT: f32 = 0.12;
+const BLOCKED_HOVER: f32 = 0.18;
+
+/// The colours a session row's look is made of.
+#[derive(Clone, Copy)]
+pub(in crate::view) struct Tints {
+    pub warning: gpui::Hsla,
+    pub marked: gpui::Hsla,
+    pub hover: gpui::Hsla,
+}
+
+impl Tints {
+    pub(in crate::view) fn of(cx: &gpui::App) -> Self {
+        use theme::ActiveTheme as _;
+        let colors = cx.theme().colors();
+        Self { warning: cx.theme().status().warning, marked: colors.ghost_element_selected, hover: colors.ghost_element_hover }
+    }
+}
+
+/// A session row's band and hover, and the line under it while it waits: the tree's session row and Open Tabs'.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::view) struct SessionLook {
+    pub chrome: Chrome,
+    pub waiting_for: Option<String>,
+}
+
+/// A blocked session's warning band (not another Supraman's), else the marked fill while its tab shows.
+pub(in crate::view) fn session_look(health: &supraman_claude::Health, foreign: bool, shown: bool, tints: Tints) -> SessionLook {
+    use supraman_claude::Health;
+    let blocked = !foreign && matches!(health, Health::Blocked { .. });
+    let band = if blocked { Some(tints.warning.opacity(BLOCKED_TINT)) } else { shown.then_some(tints.marked) };
+    let hover = if blocked && !shown { tints.warning.opacity(BLOCKED_HOVER) } else { tints.hover };
+    let waiting_for = match health {
+        Health::Blocked { waiting_for: Some(w) } => Some(format!("waiting for: {w}")),
+        _ => None,
+    };
+    SessionLook { chrome: Chrome::new().band(band).hover_fill(hover), waiting_for }
+}
 
 /// A row's type-ahead text: its name.
 fn row_text(tree: &fleet::Tree, parts: &[Part], row: LeftRow) -> String {

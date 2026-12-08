@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use super::unlisted;
+use super::{open_tabs, unlisted};
 use crate::fleet::{EntryNode, FolderNode, Tree};
 
 /// A group row's key in the sidebar's rows and its `collapsed` set.
@@ -18,11 +18,11 @@ pub(super) fn hidden(entry: &EntryNode, f: &FolderNode, collapsed: &HashSet<Stri
     entry.ancestors(f).any(|a| collapsed.contains(&folder(&a.key)))
 }
 
-/// What Collapse all folds: every group, every folder row, Other sessions.
+/// What Collapse all folds: every group, every folder row, Other sessions, Open Tabs.
 pub(super) fn all(tree: &Tree) -> HashSet<String> {
     let groups = tree.entries.iter().filter(|e| e.group).map(|e| group(&e.name));
     let folders = tree.folders().map(|(_, f)| folder(&f.key));
-    groups.chain(folders).chain([unlisted::KEY.to_string()]).collect()
+    groups.chain(folders).chain([unlisted::KEY.to_string(), open_tabs::KEY.to_string()]).collect()
 }
 
 /// What Expand all leaves folded: Other sessions, which can be long.
@@ -79,6 +79,12 @@ mod tests {
         assert_eq!(shown(&["m/n"]), ["m", "m/n", "m/o"]);
         assert_eq!(entry.depth(&entry.folders[2]), 2);
         assert_eq!(entry.listed_of(&entry.folders[2]).key, "m");
+    }
+
+    #[test]
+    fn collapse_all_folds_open_tabs_and_expand_all_opens_it() {
+        assert!(all(&Tree::default()).contains(open_tabs::KEY));
+        assert!(!expanded().contains(open_tabs::KEY));
     }
 
     #[test]

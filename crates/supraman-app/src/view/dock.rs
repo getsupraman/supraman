@@ -373,7 +373,7 @@ impl FleetView {
     }
 }
 
-fn panel_icon(tab: &Tab) -> Icon {
+pub(super) fn panel_icon(tab: &Tab) -> Icon {
     match &tab.kind {
         TabKind::Git(_) => Icon::GitGraph,
         TabKind::Work(_) => Icon::Work,

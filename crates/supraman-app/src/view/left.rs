@@ -33,6 +33,7 @@ pub(super) mod group_field;
 pub(super) mod unlisted;
 pub(super) mod other_schedules;
 pub(super) mod schedule_rows;
+mod open_tabs;
 mod work_cards;
 
 const REVEAL_WITHIN: Duration = Duration::from_secs(60);
@@ -281,6 +282,7 @@ impl FleetView {
                 )
             })
             .child(self.render_search_box(cx))
+            .children(self.render_open_tabs(cx))
             .child(body)
             .children(toast)
             .track_focus(&self.sidebar.focus)
@@ -867,12 +869,7 @@ impl FleetView {
         let s = &row.session;
         let at = row.scope.clone();
         let foreign = row.foreign;
-        let blocked = !foreign && matches!(row.health, Health::Blocked { .. });
         let dimmed = foreign || matches!(row.health, Health::Orphaned { .. } | Health::Stopped);
-        let waiting_for = match &row.health {
-            Health::Blocked { waiting_for: Some(w) } => Some(format!("waiting for: {w}")),
-            _ => None,
-        };
         let hook = row
             .hook
             .as_ref()
@@ -884,15 +881,13 @@ impl FleetView {
 
         let (title, clicked) = (place.replace('/', " · "), row.clone());
         let target = MenuTarget::Session { entry: entry.to_string(), place: place.to_string(), session_id: s.session_id.clone() };
-        let tint = status.warning.opacity(0.12);
         let anchor = format!("session-row-{}{at}", s.session_id);
         let keys = button::RowKeys {
             id: format!("session-{}{at}", s.id).into(),
             group,
             hit: format!("session-row-{}{at}", s.session_id).into(),
         };
-        let band = if blocked { Some(tint) } else { shown.then_some(colors.ghost_element_selected) };
-        let chrome = supraman_ui::list::Chrome::new().band(band).hover_fill(if blocked && !shown { status.warning.opacity(0.18) } else { colors.ghost_element_hover });
+        let keys::SessionLook { chrome, waiting_for } = keys::session_look(&row.health, foreign, shown, keys::Tints::of(cx));
         self.sidebar_row_with(keys, row_key, chrome, cx)
             .flex()
             .flex_none()

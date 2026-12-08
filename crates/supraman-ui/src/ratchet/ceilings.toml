@@ -35,6 +35,7 @@
 "supraman-app/src/view/left/drag.rs" = 2
 "supraman-app/src/view/left/excluded.rs" = 1
 "supraman-app/src/view/left/group_field.rs" = 2
+"supraman-app/src/view/left/open_tabs.rs" = 6
 "supraman-app/src/view/left/other_schedules.rs" = 1
 "supraman-app/src/view/left/unlisted.rs" = 1
 "supraman-app/src/view/left_width.rs" = 1
