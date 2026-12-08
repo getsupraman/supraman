@@ -270,6 +270,7 @@ pub async fn run(view: &Entity<FleetView>, cx: &mut AsyncWindowContext) -> anyho
     inbox(view, &out, cx).await?;
     schedules(view, &out, cx).await?;
     sidebar_shown(view, &out, cx).await?;
+    open_tabs(view, &out, cx).await?;
     group_dialogs(view, &out, cx).await?;
     subfolders(view, &out, cx).await?;
     other_sessions(view, &out, cx).await?;
@@ -319,6 +320,26 @@ async fn sidebar_shown(view: &Entity<FleetView>, out: &Path, cx: &mut AsyncWindo
     let shot = capture(out.join("supraman-sidebar-shown.png"), None, cx).await?;
     println!("shot: {}", shot.display());
     view.update(cx, |v, cx| v.close_tab(tab, cx));
+    Ok(())
+}
+
+/// Open Tabs over the tree: demo-web's tab parked on its permission prompt, a Details tab, and a dock of two shells.
+async fn open_tabs(view: &Entity<FleetView>, out: &Path, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
+    let shell = |title: &str| crate::saved_tabs::SavedTab::Shell { title: title.into(), cwd: root().join("api"), shell: None };
+    let opened = view.update(cx, |v, cx| {
+        let web = v.shot_session_tab("demo · web · demo-web".into(), "d0000003-0000-4000-8000-00000000de00", cx);
+        let (left, right) = (v.open_placeholder(shell("api · pwsh"), cx), v.open_placeholder(shell("api · cmd"), cx));
+        v.add_panel(left, right, cx);
+        let details = v.open_details(MenuTarget::Group(GROUP.into()), cx);
+        [Some(web), Some(left), details]
+    });
+    let opened: Vec<u64> = opened.into_iter().flatten().collect();
+    let waiting = format!("open-tab-waiting-{}", opened[0]);
+    crate::selftest::until(view, cx, Duration::from_secs(10), "Open Tabs with demo-web waiting", |v| v.hits.borrow().contains_key(&waiting).then_some(())).await?;
+    crate::selftest::drawn(cx).await?;
+    let shot = capture(out.join("supraman-open-tabs.png"), None, cx).await?;
+    println!("shot: {}", shot.display());
+    view.update(cx, |v, cx| opened.into_iter().for_each(|id| v.close_tab(id, cx)));
     Ok(())
 }
 

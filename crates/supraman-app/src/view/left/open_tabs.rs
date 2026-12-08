@@ -185,5 +185,17 @@ impl FleetView {
     }
 }
 
+#[cfg(feature = "selftest")]
+impl FleetView {
+    /// A shell tab showing claude's `session_id`, with no terminal: the shots' session tab.
+    pub fn shot_session_tab(&mut self, title: String, session_id: &str, cx: &mut Context<Self>) -> u64 {
+        let id = self.push_tab(title, TabKind::Shell, None, cx);
+        if let Some(tab) = self.tab_mut(id) {
+            tab.claude = Some(session_id.to_string());
+        }
+        id
+    }
+}
+
 #[cfg(test)]
 mod tests;
