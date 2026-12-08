@@ -35,12 +35,12 @@ pub struct FolderNode {
     /// Its scheduled runs' sessions by schedule id ([`supraman_core::schedule::schedule_of_session`]), shown under
     /// its Schedules; only the row [`Tree::schedule_row`] names has them.
     pub scheduled: BTreeMap<String, Vec<SessionRow>>,
-    /// Its place in folders.toml; `None` for a shown child folder.
+    /// Its place in folders.toml; `None` for a shown sub folder at any depth.
     pub pos: Option<Pos>,
-    /// A shown child's: the key of the folder row it shows under.
+    /// A shown sub folder's: the key of the folder row it shows under, itself listed or shown.
     pub parent: Option<String>,
     pub shows_subfolders: bool,
-    /// A shown child its parent excludes: its row only with the stopped sessions shown, and no sessions.
+    /// A shown sub folder its entry excludes: its row only with the stopped sessions shown, and no sessions.
     pub excluded: bool,
 }
 
@@ -286,6 +286,26 @@ impl FolderNode {
 }
 
 impl EntryNode {
+    /// The row `folder` shows under; `None` for a listed folder.
+    pub fn parent_of(&self, folder: &FolderNode) -> Option<&FolderNode> {
+        folder.parent.as_ref().and_then(|k| self.folders.iter().find(|f| f.key == *k))
+    }
+
+    /// The rows `folder` shows under, nearest first.
+    pub fn ancestors<'a>(&'a self, folder: &'a FolderNode) -> impl Iterator<Item = &'a FolderNode> {
+        std::iter::successors(self.parent_of(folder), |f| self.parent_of(f))
+    }
+
+    /// How many rows `folder` shows under: 0 for a listed folder.
+    pub fn depth(&self, folder: &FolderNode) -> usize {
+        self.ancestors(folder).count()
+    }
+
+    /// The listed folder whose tree holds `folder`, itself when listed.
+    pub fn listed_of<'a>(&'a self, folder: &'a FolderNode) -> &'a FolderNode {
+        self.ancestors(folder).last().unwrap_or(folder)
+    }
+
     /// Other sessions, not a listed entry.
     pub fn unlisted(&self) -> bool {
         self.name == UNLISTED
@@ -541,28 +561,38 @@ impl<'a> Build<'a> {
         key
     }
 
-    /// A listed folder's row, then a row for each child it shows.
+    /// A listed folder's row, then its shown sub folders' rows at any depth, each before its own.
     fn listed(&mut self, group: Option<&str>, f: &FolderEntry, pos: Pos, placed: &Placed) -> Vec<FolderNode> {
         let name = folder_name(&f.path);
         let base = group.map_or_else(|| name.clone(), |g| format!("{g}/{name}"));
-        let mut parent = self.folder(base, &f.path, placed);
-        parent.pos = Some(pos);
-        parent.shows_subfolders = f.show_subfolders;
-        let mut out = vec![parent];
-        for child in f.read_children(&placed.disk.shown) {
-            let base = format!("{}/{}", out[0].key, folder_name(child));
+        let mut root = self.folder(base, &f.path, placed);
+        root.pos = Some(pos);
+        root.shows_subfolders = f.show_subfolders;
+        let mut out = vec![root];
+        self.children(f, 0, placed, &mut out);
+        out
+    }
+
+    /// The rows of `out[at]`'s shown sub folders, each followed by its own.
+    fn children(&mut self, f: &FolderEntry, at: usize, placed: &Placed, out: &mut Vec<FolderNode>) {
+        let (parent, path) = (out[at].key.clone(), out[at].path.clone());
+        for child in f.read_children_of(&path, &placed.disk.shown) {
+            let base = format!("{parent}/{}", folder_name(child));
             let mut node = match f.excludes(child) {
                 false => self.folder(base, child, placed),
                 true if self.show_stopped => self.excluded(base, child, placed),
                 true => continue,
             };
-            node.parent = Some(out[0].key.clone());
+            node.parent = Some(parent.clone());
+            node.shows_subfolders = !node.excluded && f.shows(child);
             out.push(node);
+            if out.last().is_some_and(|n| n.shows_subfolders) {
+                self.children(f, out.len() - 1, placed, out);
+            }
         }
-        out
     }
 
-    /// An excluded child's row, shown only with the stopped sessions: no sessions, they show under its parent.
+    /// An excluded sub folder's row, shown only with the stopped sessions: no sessions, they show under its parent.
     fn excluded(&mut self, base: String, path: &Path, placed: &Placed) -> FolderNode {
         let key = self.unique_key(base);
         let OnDisk { kind, branch } = placed.disk.kinds.get(&path_key(path)).cloned().unwrap_or(OnDisk { kind: FolderKind::Plain, branch: None });

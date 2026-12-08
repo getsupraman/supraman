@@ -35,13 +35,14 @@ pub enum FolderEdit {
     RemoveGroup { name: String, with_folders: bool },
     /// The folder at `from`, while it is still `path` there, moved to `to` ([`landing`]).
     MoveFolder { from: Pos, path: PathBuf, to: Place },
-    /// The folder at `pos`, while it is still `path` there, showing its direct child folders or not.
+    /// `path`, the entry at `pos` or a folder of its tree at any depth while that entry still holds it, showing its
+    /// direct child folders or not.
     ShowSubfolders { pos: Pos, path: PathBuf, show: bool },
     /// The group moved to `to` among the top-level entries ([`group_landing`]).
     MoveGroup { name: String, to: usize },
-    /// The shown sub folder `path` left out by the folder at `parent`, while that folder still holds it.
-    ExcludeFolder { parent: Pos, path: PathBuf },
-    IncludeFolder { parent: Pos, path: PathBuf },
+    /// The shown sub folder `path`, at any depth, left out by the entry at `pos` while that entry still holds it.
+    ExcludeFolder { pos: Pos, path: PathBuf },
+    IncludeFolder { pos: Pos, path: PathBuf },
 }
 
 impl FolderEdit {
@@ -91,7 +92,7 @@ impl FolderEdit {
                 })
             }
             FolderEdit::ShowSubfolders { pos, path, show } => {
-                still_at(entries, *pos, path)?;
+                still_holds(entries, *pos, path)?;
                 entries.set_show_subfolders(*pos, path, *show)?;
                 Ok(match show {
                     true => format!("Showing the sub folders of {}.", folder_name(path)),
@@ -102,12 +103,14 @@ impl FolderEdit {
                 entries.move_group(name, *to)?;
                 Ok(format!("Moved group {name}."))
             }
-            FolderEdit::ExcludeFolder { parent, path } => {
-                entries.set_excluded(*parent, path, true)?;
+            FolderEdit::ExcludeFolder { pos, path } => {
+                still_holds(entries, *pos, path)?;
+                entries.set_excluded(*pos, path, true)?;
                 Ok(format!("Excluded {}.", folder_name(path)))
             }
-            FolderEdit::IncludeFolder { parent, path } => {
-                entries.set_excluded(*parent, path, false)?;
+            FolderEdit::IncludeFolder { pos, path } => {
+                still_holds(entries, *pos, path)?;
+                entries.set_excluded(*pos, path, false)?;
                 Ok(format!("Included {}.", folder_name(path)))
             }
         }
@@ -139,6 +142,14 @@ impl FolderEdit {
             FolderEdit::MoveFolder { path, to: Place::Group { name, .. }, .. } => Some(fold::folder(&format!("{name}/{}", folder_name(path)))),
             FolderEdit::RemoveFolder { .. } | FolderEdit::RemoveGroup { .. } | FolderEdit::ShowSubfolders { .. } | FolderEdit::ExcludeFolder { .. } | FolderEdit::IncludeFolder { .. } => None,
         }
+    }
+}
+
+/// Refused unless the entry at `pos` is still `path` or holds it in its tree: the list changed since the row was shown.
+fn still_holds(entries: &Entries, pos: Pos, path: &Path) -> supraman_core::Result<()> {
+    match entries.folder_at(pos) {
+        Some(f) if path_key(&f.path) == path_key(path) || f.in_tree(path) => Ok(()),
+        _ => Err(CoreError::NoEntry(path.display().to_string())),
     }
 }
 
@@ -285,8 +296,8 @@ impl FleetView {
             MenuAction::RemoveFolder { pos, path } => self.remove_folder(FolderEdit::RemoveFolder { pos, path }, cx),
             MenuAction::RemoveGroup(name) => self.ask_remove_group(name, cx),
             MenuAction::ShowSubfolders { pos, path, show } => self.edit_folders(FolderEdit::ShowSubfolders { pos, path, show }, cx),
-            MenuAction::ExcludeFolder { parent, path } => self.edit_folders(FolderEdit::ExcludeFolder { parent, path }, cx),
-            MenuAction::IncludeFolder { parent, path } => self.edit_folders(FolderEdit::IncludeFolder { parent, path }, cx),
+            MenuAction::ExcludeFolder { pos, path } => self.edit_folders(FolderEdit::ExcludeFolder { pos, path }, cx),
+            MenuAction::IncludeFolder { pos, path } => self.edit_folders(FolderEdit::IncludeFolder { pos, path }, cx),
             _ => {}
         }
     }

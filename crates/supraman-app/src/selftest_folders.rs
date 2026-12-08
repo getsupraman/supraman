@@ -154,7 +154,8 @@ async fn top_rhythm(view: &Entity<FleetView>, rows: &[(&str, &str)], cx: &mut As
     Ok(format!("{} each a {TOP} px row with no margin, the name a {line} px line", names.iter().map(|(r, _)| r.as_str()).collect::<Vec<_>>().join(", ")))
 }
 
-/// Show sub folders from `root`'s menu, a folder made and one removed under it, one excluded and included, then Hide sub folders.
+/// Show sub folders from `root`'s menu, a folder made and one removed under it, one excluded and included, its own sub
+/// folders shown and hidden, then Hide sub folders.
 pub(crate) async fn subfolders(view: &Entity<FleetView>, root: &Path, name: &str, home: &Path, cx: &mut AsyncWindowContext) -> anyhow::Result<String> {
     let (a, b) = (root.join("sub-a"), root.join("sub-b"));
     let _ = std::fs::remove_dir_all(&b);
@@ -182,6 +183,7 @@ pub(crate) async fn subfolders(view: &Entity<FleetView>, root: &Path, name: &str
     std::fs::remove_dir(&a)?;
     until(view, cx, WITHIN, "sub-a's row gone after it was removed", |v| (!v.shown(&child("sub-a"))).then_some(())).await?;
     let excluded = exclude(view, &b, name, home, cx).await?;
+    let deeper = grandchild(view, &b, name, cx).await?;
 
     press_painted(view, &row, MouseButton::Right, cx).await?;
     menu_open(view, name, cx).await?;
@@ -192,7 +194,38 @@ pub(crate) async fn subfolders(view: &Entity<FleetView>, root: &Path, name: &str
     click(view, "menu-subfolders", cx).await?;
     until(view, cx, WITHIN, "sub-b's row gone once hidden", |v| (!v.shown(&child("sub-b"))).then_some(())).await?;
     std::fs::remove_dir(&b).map_err(|e| anyhow!("removing {}: {e}", b.display()))?;
-    Ok(format!("Show sub folders on {name}: sub-a's row; sub-b made: its row; sub-a removed: its row gone; {excluded}; Hide sub folders: none"))
+    Ok(format!("Show sub folders on {name}: sub-a's row; sub-b made: its row; sub-a removed: its row gone; {excluded}; {deeper}; Hide sub folders: none"))
+}
+
+/// Show sub folders on the shown `child`'s row: its own `deep` row under it, two levels in; then Hide sub folders.
+async fn grandchild(view: &Entity<FleetView>, child: &Path, name: &str, cx: &mut AsyncWindowContext) -> anyhow::Result<String> {
+    let base = supraman_core::paths::folder_name(child);
+    let deep = child.join("deep");
+    std::fs::create_dir_all(&deep)?;
+    let (row, grand) = (format!("repo-row-{name}/{base}"), format!("repo-row-{name}/{base}/deep"));
+    let title = format!("{name}/{base}").replace('/', " · ");
+    pick_subfolders(view, &row, &title, "Show sub folders", cx).await?;
+    until(view, cx, WITHIN, "the grandchild's row under its shown parent", |v| v.shown(&grand).then_some(())).await?;
+    let depth = view.read_with(cx, |v, _| v.tree().folders().find(|(_, f)| f.path == deep).map(|(e, f)| e.depth(f)));
+    if depth != Some(2) {
+        bail!("deep's row is at depth {depth:?}, expected 2");
+    }
+    shot("folder-subfolders-deep", cx).await;
+    pick_subfolders(view, &row, &title, "Hide sub folders", cx).await?;
+    until(view, cx, WITHIN, "the grandchild's row gone once hidden", |v| (!v.shown(&grand)).then_some(())).await?;
+    std::fs::remove_dir(&deep)?;
+    Ok(format!("Show sub folders on {base}: {grand} two levels in; Hide sub folders: gone"))
+}
+
+/// `row`'s menu offers `want` as its sub folders item; picked.
+async fn pick_subfolders(view: &Entity<FleetView>, row: &str, title: &str, want: &str, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
+    press_painted(view, row, MouseButton::Right, cx).await?;
+    menu_open(view, title, cx).await?;
+    let label = view.read_with(cx, |v, _| v.dialogs.menu.as_ref().and_then(|m| m.items.iter().find(|i| i.key == "subfolders").map(|i| i.label.clone())));
+    if label.as_deref() != Some(want) {
+        bail!("{title}'s menu offers {label:?}, expected {want}");
+    }
+    click(view, "menu-subfolders", cx).await
 }
 
 /// Whether folders.toml's entries leave `child` out, as the window read them back.

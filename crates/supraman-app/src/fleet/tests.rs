@@ -404,6 +404,28 @@ fn a_shown_child_is_a_row_after_its_parent_and_takes_the_sessions_below_it() {
 }
 
 #[test]
+fn a_three_level_tree_builds_each_row_before_its_own_with_its_parent_and_depth() {
+    let mut magic = FolderEntry::new(r"P:\M");
+    magic.show_subfolders = true;
+    magic.shown = vec![PathBuf::from(r"P:\M\nomos"), PathBuf::from(r"P:\M\nomos\core")];
+    let entries = Entries::new(vec![Entry::Folder(magic)]);
+    let read = |p: &str, kids: &[&str]| (path_key(Path::new(p)), kids.iter().map(PathBuf::from).collect::<Vec<_>>());
+    let shown = Shown::from([read(r"P:\M", &[r"P:\M\nomos", r"P:\M\zed"]), read(r"P:\M\nomos", &[r"P:\M\nomos\core", r"P:\M\nomos\web"]), read(r"P:\M\nomos\core", &[r"P:\M\nomos\core\db"])]);
+    let disk = Disk { shown, ..Disk::default() };
+    let list = rows(&[("aaaa0461", "deep", r"P:\M\nomos\core\db\src"), ("aaaa0462", "core", r"P:\M\nomos\core"), ("aaaa0463", "web", r"P:\M\nomos\web\x")]);
+    let tree = build(&entries, &list, NOW, false, &TreeInputs { disk: Some(&disk), ..TreeInputs::default() });
+    assert_eq!(
+        folders(&tree),
+        [f("M", &[]), f("M/nomos", &[]), f("M/nomos/core", &["core"]), f("M/nomos/core/db", &["deep"]), f("M/nomos/web", &["web"]), f("M/zed", &[])],
+        "the grandchild's session under the grandchild's row"
+    );
+    let e = &tree.entries[0];
+    let parents: Vec<_> = e.folders.iter().map(|f| (f.parent.as_deref(), e.depth(f), f.shows_subfolders)).collect();
+    assert_eq!(parents, [(None, 0, true), (Some("M"), 1, true), (Some("M/nomos"), 2, true), (Some("M/nomos/core"), 3, false), (Some("M/nomos"), 2, false), (Some("M"), 1, false)]);
+    assert!(e.folders.iter().skip(1).all(|f| f.pos.is_none()));
+}
+
+#[test]
 fn an_excluded_child_has_a_row_only_with_the_stopped_sessions_shown_and_never_sessions() {
     let mut larch = FolderEntry::new(r"P:\L");
     larch.show_subfolders = true;

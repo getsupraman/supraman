@@ -372,7 +372,7 @@ impl FleetView {
             }
             for (f, folder) in entry.folders.iter().enumerate() {
                 let key = &folder.key;
-                if folder.parent.as_ref().is_some_and(|p| self.sidebar.collapsed.contains(&fold::folder(p))) {
+                if fold::hidden(entry, folder, &self.sidebar.collapsed) {
                     continue;
                 }
                 rows.push((LeftRow::Folder(e, f), fold::folder(key), vec![key.clone()]));
@@ -1077,9 +1077,9 @@ pub(super) fn level(entry: &EntryNode) -> usize {
     usize::from(entry.group)
 }
 
-/// A folder row's level: a shown child is one in from its parent.
+/// A folder row's level: a shown sub folder is one in from the row it shows under.
 pub(super) fn folder_level(entry: &EntryNode, folder: &FolderNode) -> usize {
-    level(entry) + usize::from(folder.parent.is_some())
+    level(entry) + entry.depth(folder)
 }
 
 #[cfg(test)]

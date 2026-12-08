@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use super::unlisted;
-use crate::fleet::Tree;
+use crate::fleet::{EntryNode, FolderNode, Tree};
 
 /// A group row's key in the sidebar's rows and its `collapsed` set.
 pub(in crate::view) fn group(name: &str) -> String {
@@ -11,6 +11,11 @@ pub(in crate::view) fn group(name: &str) -> String {
 /// A folder row's key (by [`crate::fleet::FolderNode::key`]) in the sidebar's rows and its `collapsed` set.
 pub(in crate::view) fn folder(key: &str) -> String {
     format!("repo:{key}")
+}
+
+/// Whether a folded row above `f` hides its row: its parent's or any further up.
+pub(super) fn hidden(entry: &EntryNode, f: &FolderNode, collapsed: &HashSet<String>) -> bool {
+    entry.ancestors(f).any(|a| collapsed.contains(&folder(&a.key)))
 }
 
 /// What Collapse all folds: every group, every folder row, Other sessions.
@@ -60,6 +65,20 @@ mod tests {
             assert!(all.contains(&key), "{key} folded");
         }
         assert!(!all.contains(&group("top")), "a top-level folder is no group");
+    }
+
+    #[test]
+    fn folding_a_grandparent_hides_its_grandchildren() {
+        let entry = EntryNode { name: "m".into(), group: false, folders: vec![node("m", None), node("m/n", Some("m")), node("m/n/x", Some("m/n")), node("m/o", Some("m"))] };
+        let shown = |collapsed: &[&str]| -> Vec<&str> {
+            let collapsed: HashSet<String> = collapsed.iter().map(|k| folder(k)).collect();
+            entry.folders.iter().filter(|f| !hidden(&entry, f, &collapsed)).map(|f| f.key.as_str()).collect()
+        };
+        assert_eq!(shown(&[]), ["m", "m/n", "m/n/x", "m/o"]);
+        assert_eq!(shown(&["m"]), ["m"], "the listed row folds its whole tree");
+        assert_eq!(shown(&["m/n"]), ["m", "m/n", "m/o"]);
+        assert_eq!(entry.depth(&entry.folders[2]), 2);
+        assert_eq!(entry.listed_of(&entry.folders[2]).key, "m");
     }
 
     #[test]

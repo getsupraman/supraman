@@ -57,6 +57,18 @@ fn a_removed_folder_leaves_its_own_and_its_shown_childrens_schedules_without_a_r
 }
 
 #[test]
+fn a_removed_folder_leaves_its_grandchilds_schedules_without_a_row() {
+    let p = paths();
+    let deep = p.child.join("v2");
+    let t = tree(vec![
+        entry("infra", false, vec![row("infra", &p.infra, Some(Pos::top(0)), None), row("infra/api", &p.child, None, Some("infra")), row("infra/api/v2", &deep, None, Some("infra/api"))]),
+        entry("other", false, vec![row("other", &p.other, Some(Pos::top(1)), None)]),
+    ]);
+    let schedules = scheduled(&[(&deep, "deep"), (&p.other, "kept")]);
+    assert_eq!(lost(&remove(Pos::top(0), &p.infra), &t, &schedules), scheduled(&[(&deep, "deep")]));
+}
+
+#[test]
 fn a_path_with_a_row_elsewhere_keeps_its_schedules() {
     let p = paths();
     let t = tree(vec![

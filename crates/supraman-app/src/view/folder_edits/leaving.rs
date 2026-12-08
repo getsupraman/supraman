@@ -14,7 +14,7 @@ use supraman_ui::hit::hit_target;
 use theme::ActiveTheme as _;
 
 use super::FolderEdit;
-use crate::fleet::Tree;
+use crate::fleet::{FolderNode, Tree};
 use crate::view::FleetView;
 use supraman_ui::controls::checkbox::Checkbox;
 
@@ -33,15 +33,15 @@ pub fn orphans<'a>(edit: &FolderEdit, tree: &Tree, schedules: impl IntoIterator<
     schedules.into_iter().filter(|(k, _)| lost.contains(*k)).map(|(k, id)| (k.to_string(), id.to_string())).collect()
 }
 
-/// The keys of the rows `edit` takes: a listed folder's with its shown children's, or a group's folders' with it.
+/// The keys of the rows `edit` takes: a listed folder's with its shown sub folders' at any depth, or a group's folders' with it.
 fn removed_rows<'t>(edit: &FolderEdit, tree: &'t Tree) -> BTreeSet<&'t str> {
-    let rows = || tree.folders().map(|(_, f)| f);
     match edit {
         FolderEdit::RemoveFolder { pos, path } => {
-            let Some(row) = rows().find(|f| f.pos == Some(*pos) && path_key(&f.path) == path_key(path)) else {
+            let held = |f: &&FolderNode| f.pos == Some(*pos) && path_key(&f.path) == path_key(path);
+            let Some((entry, row)) = tree.entries.iter().find_map(|e| e.folders.iter().find(held).map(|f| (e, f))) else {
                 return BTreeSet::new();
             };
-            rows().filter(|f| f.key == row.key || f.parent.as_deref() == Some(row.key.as_str())).map(|f| f.key.as_str()).collect()
+            entry.folders.iter().filter(|f| f.key == row.key || entry.ancestors(f).any(|a| a.key == row.key)).map(|f| f.key.as_str()).collect()
         }
         FolderEdit::RemoveGroup { name, with_folders: true } => tree.entries.iter().filter(|e| e.group && e.name == *name).flat_map(|e| e.folders.iter().map(|f| f.key.as_str())).collect(),
         _ => BTreeSet::new(),

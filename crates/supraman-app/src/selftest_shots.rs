@@ -373,10 +373,11 @@ async fn subfolders(view: &Entity<FleetView>, out: &Path, cx: &mut AsyncWindowCo
     let injected = supraman_claude::parse(&session.to_string())?;
     view.read_with(cx, |v, _| v.polls.injected.lock().unwrap_or_else(|e| e.into_inner()).extend(injected));
     let pos = view.read_with(cx, |v, _| v.tree().folder("infra").and_then(|f| f.pos)).ok_or_else(|| anyhow!("no listed infra row"))?;
-    let run = |show: bool, cx: &mut AsyncWindowContext| {
-        let action = crate::view::MenuAction::ShowSubfolders { pos, path: infra.clone(), show };
+    let run_on = |path: &Path, show: bool, cx: &mut AsyncWindowContext| {
+        let action = crate::view::MenuAction::ShowSubfolders { pos, path: path.to_path_buf(), show };
         cx.update(|window, cx| view.update(cx, |v, cx| v.run_action(action, window, cx)))
     };
+    let run = |show: bool, cx: &mut AsyncWindowContext| run_on(&infra, show, cx);
     run(true, cx)?;
     view.update(cx, |v, _| v.polls.poll_nudge.wake());
     let row = format!("session-row-{session_id}");
@@ -390,6 +391,14 @@ async fn subfolders(view: &Entity<FleetView>, out: &Path, cx: &mut AsyncWindowCo
     println!("shot: {}", shot.display());
     schedules_anywhere(view, &infra, out, cx).await?;
     excluded(view, pos, &infra.join("scripts"), out, cx).await?;
+    let terraform = infra.join("terraform");
+    std::fs::create_dir_all(terraform.join("modules"))?;
+    run_on(&terraform, true, cx)?;
+    crate::selftest::until(view, cx, Duration::from_secs(15), "terraform's modules two levels in", |v| v.hits.borrow().contains_key("repo-row-infra/terraform/modules").then_some(())).await?;
+    crate::selftest::drawn(cx).await?;
+    let shot = capture(out.join("supraman-subfolders-deep.png"), None, cx).await?;
+    println!("shot: {}", shot.display());
+    run_on(&terraform, false, cx)?;
     run(false, cx)?;
     view.read_with(cx, |v, _| v.polls.injected.lock().unwrap_or_else(|e| e.into_inner()).retain(|s| s.session_id != session_id));
     view.update(cx, |v, _| v.polls.poll_nudge.wake());
@@ -427,20 +436,20 @@ async fn schedules_anywhere(view: &Entity<FleetView>, infra: &Path, out: &Path, 
 }
 
 /// infra's scripts excluded and the stopped sessions shown: its row translucent among infra's sub folders, hovered; then included.
-async fn excluded(view: &Entity<FleetView>, parent: supraman_core::folders::Pos, child: &Path, out: &Path, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
+async fn excluded(view: &Entity<FleetView>, pos: supraman_core::folders::Pos, child: &Path, out: &Path, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
     let run = |action: crate::view::MenuAction, cx: &mut AsyncWindowContext| cx.update(|window, cx| view.update(cx, |v, cx| v.run_action(action, window, cx)));
     let shown = view.update(cx, |v, cx| {
         cx.notify();
         std::mem::replace(&mut v.show_stopped, true)
     });
-    run(crate::view::MenuAction::ExcludeFolder { parent, path: child.to_path_buf() }, cx)?;
+    run(crate::view::MenuAction::ExcludeFolder { pos, path: child.to_path_buf() }, cx)?;
     let row = crate::selftest::until(view, cx, Duration::from_secs(15), "infra's scripts translucent", |v| v.hits.borrow().get("excluded-row-infra/scripts").map(|h| h.bounds)).await?;
     mv(row.center(), cx)?;
     crate::selftest::drawn(cx).await?;
     let shot = capture(out.join("supraman-subfolders-excluded.png"), None, cx).await?;
     println!("shot: {}", shot.display());
     mv(gpui::Point::default(), cx)?;
-    run(crate::view::MenuAction::IncludeFolder { parent, path: child.to_path_buf() }, cx)?;
+    run(crate::view::MenuAction::IncludeFolder { pos, path: child.to_path_buf() }, cx)?;
     crate::selftest::until(view, cx, Duration::from_secs(15), "infra's scripts included", |v| v.hits.borrow().contains_key("repo-row-infra/scripts").then_some(())).await?;
     view.update(cx, |v, cx| {
         v.show_stopped = shown;
