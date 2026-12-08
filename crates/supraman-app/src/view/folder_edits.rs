@@ -92,7 +92,7 @@ impl FolderEdit {
             }
             FolderEdit::ShowSubfolders { pos, path, show } => {
                 still_at(entries, *pos, path)?;
-                entries.set_show_subfolders(*pos, *show)?;
+                entries.set_show_subfolders(*pos, path, *show)?;
                 Ok(match show {
                     true => format!("Showing the sub folders of {}.", folder_name(path)),
                     false => format!("Hid the sub folders of {}.", folder_name(path)),

@@ -136,7 +136,7 @@ mod tests {
         let (home, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (web, missing) = (root.path().join("web"), root.path().join("missing"));
         std::fs::create_dir(&web).unwrap();
-        let parent = |path: &Path, child: &Path| folders::FolderEntry { path: path.into(), show_subfolders: true, excluded: vec![child.into()] };
+        let parent = |path: &Path, child: &Path| folders::FolderEntry { path: path.into(), show_subfolders: true, excluded: vec![child.into()], shown: Vec::new() };
         let listed = Entries::new(vec![folders::Entry::Folder(parent(root.path(), &web)), folders::Entry::Folder(parent(&missing, &missing.join("x")))]);
         folders::edit(home.path(), |e| {
             *e = listed.clone();

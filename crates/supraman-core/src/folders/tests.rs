@@ -196,9 +196,9 @@ fn a_folder_with_the_hidden_attribute_is_no_subfolder() {
 #[test]
 fn show_subfolders_is_set_by_position_and_shown_children_join_the_placed_folders() {
     let mut e = sample();
-    e.set_show_subfolders(Pos::member(1, 0), true).unwrap();
+    e.set_show_subfolders(Pos::member(1, 0), Path::new(r"C:\g"), true).unwrap();
     assert!(e.folder_at(Pos::member(1, 0)).unwrap().show_subfolders);
-    assert!(e.set_show_subfolders(Pos::top(1), true).is_err(), "a group is no folder");
+    assert!(e.set_show_subfolders(Pos::top(1), Path::new(r"C:\g"), true).is_err(), "a group is no folder");
     assert_eq!(e.showing(), [PathBuf::from(r"C:\g")]);
     let shown = Shown::from([(crate::paths::path_key(Path::new(r"C:\g")), vec![PathBuf::from(r"C:\g\web")]), (crate::paths::path_key(Path::new(r"C:\a")), vec![PathBuf::from(r"C:\a\x")])]);
     let placed: Vec<&Path> = e.placed(&shown).collect();
@@ -230,9 +230,9 @@ fn excluded_paths_are_saved_only_when_there_are_some_and_kept_while_sub_folders_
     let web = PathBuf::from(r"C:\g\web");
     edit(home.path(), |entries| {
         *entries = sample();
-        entries.set_show_subfolders(Pos::member(1, 0), true)?;
+        entries.set_show_subfolders(Pos::member(1, 0), Path::new(r"C:\g"), true)?;
         entries.set_excluded(Pos::member(1, 0), &web, true)?;
-        entries.set_show_subfolders(Pos::member(1, 0), false)
+        entries.set_show_subfolders(Pos::member(1, 0), Path::new(r"C:\g"), false)
     })
     .unwrap();
     let text = std::fs::read_to_string(path(home.path())).unwrap();
@@ -242,7 +242,7 @@ fn excluded_paths_are_saved_only_when_there_are_some_and_kept_while_sub_folders_
     let text = std::fs::read_to_string(path(home.path())).unwrap();
     assert!(!text.contains("excluded"), "{text}");
     edit(home.path(), |entries| {
-        entries.set_show_subfolders(Pos::top(0), true)?;
+        entries.set_show_subfolders(Pos::top(0), Path::new(r"C:\a"), true)?;
         entries.set_excluded(Pos::top(0), Path::new(r"C:\a\x"), true)
     })
     .unwrap();
@@ -252,7 +252,7 @@ fn excluded_paths_are_saved_only_when_there_are_some_and_kept_while_sub_folders_
 #[test]
 fn placed_leaves_an_excluded_child_out() {
     let mut e = sample();
-    e.set_show_subfolders(Pos::member(1, 0), true).unwrap();
+    e.set_show_subfolders(Pos::member(1, 0), Path::new(r"C:\g"), true).unwrap();
     let (web, docs) = (PathBuf::from(r"C:\g\web"), PathBuf::from(r"C:\g\docs"));
     let shown = Shown::from([(crate::paths::path_key(Path::new(r"C:\g")), vec![docs.clone(), web.clone()])]);
     e.set_excluded(Pos::member(1, 0), &web, true).unwrap();
@@ -264,7 +264,7 @@ fn placed_leaves_an_excluded_child_out() {
 
 fn excluding(home: &Path, parent: &Path, show: bool, children: &[&str]) -> Vec<PathBuf> {
     let excluded: Vec<PathBuf> = children.iter().map(|c| parent.join(c)).collect();
-    let folder = FolderEntry { path: parent.to_path_buf(), show_subfolders: show, excluded: excluded.clone() };
+    let folder = FolderEntry { path: parent.to_path_buf(), show_subfolders: show, excluded: excluded.clone(), shown: Vec::new() };
     edit(home, |entries| {
         *entries = Entries::new(vec![Entry::Folder(folder)]);
         Ok(())
@@ -339,4 +339,126 @@ fn a_folder_made_again_before_the_edit_is_kept_and_nothing_is_written() {
     assert_eq!(excluded_now(home.path()), excluded);
     let after = (std::fs::read(&file).unwrap(), std::fs::metadata(&file).unwrap().modified().unwrap());
     assert_eq!(before, after, "no write when nothing is dropped");
+}
+
+fn p(s: &str) -> PathBuf {
+    PathBuf::from(s)
+}
+
+/// `C:\m` shows `n` and `o`; `n` shows `x`; `x` shows `deep` and `e`, `e` excluded.
+fn magic() -> (Entries, Shown) {
+    let mut m = FolderEntry::new(r"C:\m");
+    m.show_subfolders = true;
+    m.shown = vec![p(r"C:\m\n"), p(r"C:\m\n\x")];
+    m.excluded = vec![p(r"C:\m\n\x\e")];
+    let key = |s: &str| crate::paths::path_key(Path::new(s));
+    let shown = Shown::from([
+        (key(r"C:\m"), vec![p(r"C:\m\n"), p(r"C:\m\o")]),
+        (key(r"C:\m\n"), vec![p(r"C:\m\n\x")]),
+        (key(r"C:\m\n\x"), vec![p(r"C:\m\n\x\deep"), p(r"C:\m\n\x\e")]),
+    ]);
+    (Entries::new(vec![top(r"C:\a"), Entry::Folder(m)]), shown)
+}
+
+fn placed_of(e: &Entries, shown: &Shown) -> Vec<PathBuf> {
+    e.placed(shown).map(Path::to_path_buf).collect()
+}
+
+#[test]
+fn placed_and_showing_reach_every_depth_and_stop_at_an_excluded_or_hidden_folder() {
+    let (mut e, shown) = magic();
+    assert_eq!(placed_of(&e, &shown), [p(r"C:\a"), p(r"C:\m"), p(r"C:\m\n"), p(r"C:\m\n\x"), p(r"C:\m\n\x\deep"), p(r"C:\m\o")]);
+    assert_eq!(e.showing(), [p(r"C:\m"), p(r"C:\m\n"), p(r"C:\m\n\x")]);
+    let m = e.folder_at(Pos::top(1)).unwrap();
+    assert_eq!(m.read_children_of(Path::new(r"C:\m\n\x"), &shown), [p(r"C:\m\n\x\deep"), p(r"C:\m\n\x\e")], "excluded ones too, for their rows");
+
+    e.set_excluded(Pos::top(1), Path::new(r"C:\m\n"), true).unwrap();
+    assert_eq!(placed_of(&e, &shown), [p(r"C:\a"), p(r"C:\m"), p(r"C:\m\o")], "an excluded folder takes its tree with it");
+    assert_eq!(e.showing(), [p(r"C:\m")]);
+    e.set_excluded(Pos::top(1), Path::new(r"C:\m\n"), false).unwrap();
+
+    e.set_show_subfolders(Pos::top(1), Path::new(r"C:\m\n"), false).unwrap();
+    assert_eq!(placed_of(&e, &shown), [p(r"C:\a"), p(r"C:\m"), p(r"C:\m\n"), p(r"C:\m\o")]);
+    assert_eq!(e.showing(), [p(r"C:\m")]);
+    assert!(e.folder_at(Pos::top(1)).unwrap().read_children_of(Path::new(r"C:\m\n\x"), &shown).is_empty());
+    let m = e.folder_at(Pos::top(1)).unwrap();
+    assert_eq!((m.shown.clone(), m.excluded.clone()), (vec![p(r"C:\m\n\x")], vec![p(r"C:\m\n\x\e")]), "hiding keeps what lies below");
+}
+
+#[test]
+fn show_and_exclude_at_depth_three_by_the_entry_and_path_and_refuse_outside_its_tree() {
+    let mut e = Entries::new(vec![top(r"C:\a"), top(r"C:\m")]);
+    let at = Pos::top(1);
+    e.set_show_subfolders(at, Path::new(r"C:\m"), true).unwrap();
+    e.set_show_subfolders(at, Path::new(r"C:\m\n"), true).unwrap();
+    e.set_show_subfolders(at, Path::new(r"c:/M/N/X"), true).unwrap();
+    e.set_show_subfolders(at, Path::new(r"C:\m\n\x"), true).unwrap();
+    e.set_excluded(at, Path::new(r"C:\m\n\x\deep"), true).unwrap();
+    e.set_excluded(at, Path::new(r"c:/m/n/x/DEEP"), true).unwrap();
+    let m = e.folder_at(at).unwrap();
+    assert!(m.show_subfolders);
+    assert_eq!((m.shown.clone(), m.excluded.clone()), (vec![p(r"C:\m\n"), p(r"c:/M/N/X")], vec![p(r"C:\m\n\x\deep")]), "idempotent, by path_key");
+    for outside in [r"C:\m\o\y", r"C:\m\n\x\deep\z", r"C:\a\n", r"C:\m", r"C:\"] {
+        assert!(matches!(e.set_excluded(at, Path::new(outside), true), Err(CoreError::NotAChild { .. })), "{outside}");
+        assert!(matches!(e.set_show_subfolders(at, Path::new(outside), true), Err(CoreError::NotAChild { .. })) || outside == r"C:\m", "{outside}");
+    }
+    e.set_show_subfolders(at, Path::new(r"C:\m\n"), false).unwrap();
+    assert!(matches!(e.set_excluded(at, Path::new(r"C:\m\n\x\e"), true), Err(CoreError::NotAChild { .. })), "below a hidden folder");
+    e.set_excluded(at, Path::new(r"C:\m\n\x\deep"), false).unwrap();
+    assert!(e.folder_at(at).unwrap().excluded.is_empty(), "what a list holds can always be taken out");
+}
+
+#[test]
+fn a_three_level_tree_round_trips_and_an_old_file_reads_unchanged() {
+    let home = tempfile::tempdir().unwrap();
+    let (e, _) = magic();
+    edit(home.path(), |entries| {
+        *entries = e.clone();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(load(home.path()).unwrap(), e);
+    let text = std::fs::read_to_string(path(home.path())).unwrap();
+    assert_eq!(text.matches("shown = ").count(), 1, "{text}");
+
+    let old = "[[entry]]\npath = 'C:\\a'\nshow_subfolders = true\nexcluded = ['C:\\a\\x']\n";
+    std::fs::write(path(home.path()), old).unwrap();
+    let read = load(home.path()).unwrap();
+    let a = read.folders().next().unwrap();
+    assert!(a.show_subfolders && a.excluded == [p(r"C:\a\x")] && a.shown.is_empty());
+    edit(home.path(), |entries| entries.set_show_subfolders(Pos::top(0), Path::new(r"C:\a"), true)).unwrap();
+    assert!(!std::fs::read_to_string(path(home.path())).unwrap().contains("shown ="), "nothing nested: no key written");
+}
+
+#[test]
+fn shown_reads_every_showing_folder_at_depth_and_a_gone_nested_path_is_pruned_once_its_parent_lacks_it() {
+    let (home, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (n, x) = (root.path().join("n"), root.path().join("n").join("x"));
+    let (deep, kept) = (x.join("deep"), x.join("kept"));
+    for d in [&deep, &kept] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let mut m = FolderEntry::new(root.path());
+    m.show_subfolders = true;
+    m.shown = vec![n.clone(), x.clone()];
+    m.excluded = vec![deep.clone(), kept.clone()];
+    edit(home.path(), |entries| {
+        *entries = Entries::new(vec![Entry::Folder(m.clone())]);
+        Ok(())
+    })
+    .unwrap();
+    let entries = load(home.path()).unwrap();
+    let read = shown(&entries);
+    assert_eq!(read.get(&crate::paths::path_key(&x)), Some(&vec![deep.clone(), kept.clone()]), "a depth-two folder is read");
+    assert_eq!(prune_read(home.path()), 0, "all there");
+
+    std::fs::remove_dir(&deep).unwrap();
+    assert_eq!(prune_read(home.path()), 1);
+    let now = load(home.path()).unwrap().folders().next().unwrap().clone();
+    assert_eq!((now.shown.clone(), now.excluded.clone()), (vec![n.clone(), x.clone()], vec![kept.clone()]));
+
+    std::fs::remove_dir_all(&n).unwrap();
+    assert_eq!(prune_read(home.path()), 3, "n is gone from its parent's read, and with it x and kept below it");
+    let now = load(home.path()).unwrap().folders().next().unwrap().clone();
+    assert!(now.shown.is_empty() && now.excluded.is_empty());
 }

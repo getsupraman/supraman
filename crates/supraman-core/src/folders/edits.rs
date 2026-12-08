@@ -1,8 +1,9 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::paths::path_key;
 use crate::{CoreError, Result, validate_name};
 
+use super::subfolders::lists;
 use super::{Entries, Entry, FolderEntry};
 
 /// Where a folder goes: at an index of the top level, or of a group's folders; an index past the end appends.
@@ -101,24 +102,20 @@ impl Entries {
         }
     }
 
-    /// Whether the folder at `pos` shows its direct child folders.
-    pub fn set_show_subfolders(&mut self, pos: Pos, show: bool) -> Result<()> {
-        self.folder_mut(pos)?.show_subfolders = show;
-        Ok(())
+    /// Whether `path` shows its sub folders: the folder at `pos` itself, or a folder at any depth in its tree;
+    /// refused for any other path. Hiding keeps what it holds shown or excluded.
+    pub fn set_show_subfolders(&mut self, pos: Pos, path: &Path, show: bool) -> Result<()> {
+        let f = self.folder_mut(pos)?;
+        if path_key(path) == path_key(&f.path) {
+            f.show_subfolders = show;
+            return Ok(());
+        }
+        nested(f, path, show, |f| &mut f.shown)
     }
 
-    /// Whether the folder at `pos` leaves its direct child folder `child` out; refused for any other path.
-    pub fn set_excluded(&mut self, pos: Pos, child: &Path, excluded: bool) -> Result<()> {
-        let f = self.folder_mut(pos)?;
-        if child.parent().is_none_or(|p| path_key(p) != path_key(&f.path)) {
-            return Err(CoreError::NotAChild { child: child.to_path_buf(), parent: f.path.clone() });
-        }
-        match (excluded, f.excludes(child)) {
-            (true, false) => f.excluded.push(child.to_path_buf()),
-            (false, true) => f.excluded.retain(|p| path_key(p) != path_key(child)),
-            _ => {}
-        }
-        Ok(())
+    /// Whether the folder at `pos` leaves `path`, a folder at any depth in its tree, out; refused for any other path.
+    pub fn set_excluded(&mut self, pos: Pos, path: &Path, excluded: bool) -> Result<()> {
+        nested(self.folder_mut(pos)?, path, excluded, |f| &mut f.excluded)
     }
 
     /// The folder at `from` moved to `to`; `to`'s index counts with the folder already taken out.
@@ -178,4 +175,19 @@ impl Entries {
         }
         Ok(())
     }
+}
+
+/// `path` put in or taken out of one of `f`'s lists, once by [`path_key`]; refused for a path outside its tree but
+/// one the list holds being taken out.
+fn nested(f: &mut FolderEntry, path: &Path, on: bool, list: impl Fn(&mut FolderEntry) -> &mut Vec<PathBuf>) -> Result<()> {
+    let held = lists(list(f), path);
+    if !f.in_tree(path) && !(held && !on) {
+        return Err(CoreError::NotAChild { child: path.to_path_buf(), parent: f.path.clone() });
+    }
+    match (on, held) {
+        (true, false) => list(f).push(path.to_path_buf()),
+        (false, true) => list(f).retain(|p| path_key(p) != path_key(path)),
+        _ => {}
+    }
+    Ok(())
 }

@@ -211,3 +211,30 @@ fn a_session_in_an_excluded_child_places_under_its_parent_and_holding_names_the_
     let h = holding(&gaia.join("src"), &entries, &shown, |_| None).unwrap();
     assert_eq!((folder_name(&h.folder), folder_name(&h.listed.path)), ("LarchSys".to_string(), "LarchSys".to_string()));
 }
+
+#[test]
+fn a_session_in_a_shown_grandchild_places_under_it_and_an_excluded_grandchilds_under_its_parent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let magic = tmp.path().join("Magic");
+    let nomos = magic.join("Nomos");
+    let (extract, web) = (nomos.join("Extract"), nomos.join("web"));
+    fs::create_dir_all(extract.join("src")).unwrap();
+    fs::create_dir_all(web.join("app")).unwrap();
+    let mut top = FolderEntry::new(&magic);
+    top.show_subfolders = true;
+    top.shown = vec![nomos.clone()];
+    top.excluded = vec![web.clone()];
+    let other = FolderEntry::new(tmp.path().join("other"));
+    let entries = Entries::new(vec![Entry::Folder(other), Entry::Folder(top)]);
+    let shown = supraman_core::folders::shown(&entries);
+    let sessions = vec![session("e1", &extract.join("src")), session("w1", &web.join("app")), session("n1", &nomos)];
+    let placed = place_with(&sessions, &entries, &shown, |_| None);
+    let ids = |dir: &Path| placed.by_folder.get(&path_key(dir)).map(|v| v.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()).unwrap_or_default();
+    assert_eq!(ids(&extract), ["e1"], "a grandchild of a shown child is a folder of its own");
+    assert_eq!(ids(&nomos), ["w1", "n1"], "the excluded grandchild's session shows under its parent");
+    assert!(ids(&web).is_empty() && ids(&magic).is_empty());
+    let at = |cwd: &Path| holding(cwd, &entries, &shown, |_| None).map(|h| (folder_name(&h.folder), folder_name(&h.listed.path)));
+    let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+    assert_eq!(at(&extract.join("src")), pair("Extract", "Magic"), "the grandchild and the entry whose tree holds it");
+    assert_eq!(at(&web.join("app")), pair("Nomos", "Magic"));
+}

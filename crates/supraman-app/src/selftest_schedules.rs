@@ -231,7 +231,7 @@ async fn anywhere(view: &Entity<FleetView>, home: &Path, dir: &Path, cx: &mut As
     let show = |show: bool| {
         supraman_core::folders::edit(home, |e| {
             match e.list.iter().position(|x| x.group_name() == Some(GROUP)) {
-                Some(at) => e.set_show_subfolders(supraman_core::folders::Pos::member(at, 0), show),
+                Some(at) => e.set_show_subfolders(supraman_core::folders::Pos::member(at, 0), dir, show),
                 None => Ok(()),
             }
         })

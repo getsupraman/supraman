@@ -35,20 +35,20 @@ pub fn place_with(sessions: &[Session], entries: &Entries, shown: &Shown, main_o
 /// The folder a session in `cwd` shows under, by [`place_with`]'s rule, and the listed folder it sits in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Holding<'a> {
-    /// The deepest listed folder or shown child holding `cwd`: the session's folder.
+    /// The deepest listed or shown folder holding `cwd`, at any depth: the session's folder.
     pub folder: PathBuf,
-    /// `folder` itself when listed, else the listed folder showing it: the entry's folder.
+    /// `folder` itself when listed, else the listed folder whose tree shows it: the entry's folder.
     pub listed: &'a FolderEntry,
 }
 
-/// The folder holding `cwd` among `entries` and their `shown` children ([`Entries::placed`]); a path listed twice
-/// is its first. `sm` has no shown children and passes an empty [`Shown`].
+/// The folder holding `cwd` among `entries` and their shown trees ([`Entries::placed`]); a path listed twice
+/// is its first.
 pub fn holding<'a>(cwd: &Path, entries: &'a Entries, shown: &Shown, main_of: impl Fn(&Path) -> Option<PathBuf>) -> Option<Holding<'a>> {
     let placed: Vec<&Path> = entries.placed(shown).collect();
     let keys: Vec<String> = placed.iter().map(|p| path_key(p)).collect();
     let key = folder_key(cwd, &keys, main_of)?;
     let folder = placed[keys.iter().position(|k| *k == key)?].to_path_buf();
-    let shows = |f: &FolderEntry| f.children(shown).any(|c| path_key(c) == key);
+    let shows = |f: &FolderEntry| f.tree(shown).iter().any(|c| path_key(c) == key);
     let listed = entries.folders().find(|f| path_key(&f.path) == key).or_else(|| entries.folders().find(|f| shows(f)))?;
     Some(Holding { folder, listed })
 }

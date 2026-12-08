@@ -228,7 +228,7 @@ fn the_folder_is_the_deepest_listed_or_shown_one_holding_the_cwd_or_the_folder_g
 #[test]
 fn a_folder_given_is_filed_exactly_and_the_cwd_in_a_shown_child_picks_the_child() {
     let f = fixture();
-    supraman_core::folders::edit(&f.home, |e| e.set_show_subfolders(supraman_core::folders::Pos::top(0), true)).unwrap();
+    supraman_core::folders::edit(&f.home, |e| e.set_show_subfolders(supraman_core::folders::Pos::top(0), &f.alpha, true)).unwrap();
     let (sub, deep) = (f.alpha.join("sub"), f.alpha.join("sub").join("deep"));
     fs::create_dir_all(&deep).unwrap();
     let ids = |folder: &Path| schedule::load(&f.home, folder).unwrap().into_iter().map(|s| s.id).collect::<Vec<_>>();
@@ -247,6 +247,24 @@ fn a_folder_given_is_filed_exactly_and_the_cwd_in_a_shown_child_picks_the_child(
     assert_eq!(ids(&sub), ["child", "from-inside"], "--folder a shown child: that child; the cwd below it: the child too");
     assert_eq!(ids(&deep), ["deeper"], "--folder a folder deeper than any row: that folder");
     assert!(ids(&f.alpha).is_empty(), "nothing under the listed parent");
+}
+
+#[test]
+fn the_cwd_in_a_shown_grandchild_files_the_schedule_under_the_grandchild() {
+    let f = fixture();
+    let (sub, deep) = (f.alpha.join("sub"), f.alpha.join("sub").join("deep"));
+    fs::create_dir_all(deep.join("inner")).unwrap();
+    supraman_core::folders::edit(&f.home, |e| {
+        e.set_show_subfolders(supraman_core::folders::Pos::top(0), &f.alpha, true)?;
+        e.set_show_subfolders(supraman_core::folders::Pos::top(0), &sub, true)
+    })
+    .unwrap();
+    fs::write(deep.join("run.cmd"), "exit 0\n").unwrap();
+    let out = f.fm_in(&deep.join("inner"), &["schedule", "add", "--name", "Deep", "--every", "daily 09:00", "--script", "run.cmd"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let ids = |folder: &Path| schedule::load(&f.home, folder).unwrap().into_iter().map(|s| s.id).collect::<Vec<_>>();
+    assert_eq!(ids(&deep), ["deep"], "the grandchild a shown child shows");
+    assert!(ids(&sub).is_empty() && ids(&f.alpha).is_empty());
 }
 
 #[test]
