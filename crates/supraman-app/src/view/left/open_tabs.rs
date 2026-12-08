@@ -15,7 +15,8 @@ use theme::ActiveTheme as _;
 use super::keys::{self, SessionLook, Tints};
 use super::{SEAM_GAP, SESSION_LINE, TOP_ROW, disclosure, grid, icon_slot, seam_color, secondary, top_text};
 use crate::fleet::{self, SessionRow};
-use crate::view::{FleetView, TabKind};
+use crate::saved_tabs::SavedTab;
+use crate::view::{FleetView, Tab, TabKind};
 
 /// Open Tabs' key in the sidebar's `collapsed` set.
 pub(in crate::view) const KEY: &str = "open-tabs";
@@ -45,7 +46,7 @@ impl FleetView {
             let focused = self.docks.focused(tab);
             for panel in std::iter::once(tab).chain(self.docks.panels(tab).into_iter().filter(|p| *p != tab)) {
                 let Some(t) = self.tab(panel) else { continue };
-                let session = self.tab_session_id(t).and_then(|sid| self.session_place(&sid)).map(|(_, _, row)| {
+                let session = self.open_tab_session_id(t).and_then(|sid| self.session_place(&sid)).map(|(_, _, row)| {
                     let look = keys::session_look(&row.health, row.foreign, false, tints);
                     (row, look)
                 });
@@ -55,6 +56,16 @@ impl FleetView {
             }
         }
         rows
+    }
+
+    /// A restored placeholder's session as its tab will run it: a dock's from its first panel.
+    fn open_tab_session_id(&self, tab: &Tab) -> Option<String> {
+        let TabKind::Saved(saved) = &tab.kind else { return self.tab_session_id(tab) };
+        let saved = match saved {
+            SavedTab::Dock { panels, .. } => panels.first()?,
+            other => other,
+        };
+        saved.session().map(|s| s.session_id)
     }
 
     /// The section while a tab is open: its header, then its rows in a scroll of their own unless folded.

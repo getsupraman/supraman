@@ -1,8 +1,13 @@
+use std::path::Path;
+
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use supraman_claude::{Kind, Session};
 
+use supraman_ui::dock::layout::Layout;
+
 use super::KEY;
-use crate::view::FleetView;
+use crate::saved_tabs::SavedTab;
+use crate::view::{FleetView, TabKind};
 use crate::view::dock::tests::{draw, keys, shell, window};
 
 const SID: &str = "0b10c4ed-0000-4000-8000-000000000001";
@@ -100,4 +105,51 @@ fn open_tabs_shows_only_while_a_tab_is_open(cx: &mut TestAppContext) {
     let (view, cx) = window(cx);
     draw(&view, cx);
     assert!(!keys(&view, cx).contains(&"open-tabs-row".to_string()));
+}
+
+const SAVED_SID: &str = "0b10c4ed-0000-4000-8000-000000000002";
+
+/// A restored placeholder of a hand tab and one of a dock whose first panel is that hand tab, its session parked.
+fn saved_tabs(view: &Entity<FleetView>, cx: &mut VisualTestContext) -> [u64; 2] {
+    let hand = SavedTab::Claude { title: "parked".into(), cwd: std::env::temp_dir(), session_id: Some(SAVED_SID.into()), name: "parked".into() };
+    let shell = SavedTab::Shell { title: "pwsh".into(), cwd: std::env::temp_dir(), shell: None };
+    let dock = SavedTab::Dock { panels: vec![hand.clone(), shell], layout: Layout::Leaf(0).add(1).expect("two panels"), focused: 0 };
+    let ids = view.update(cx, |v, cx| {
+        v.sessions.push(Session {
+            id: "0b10c4ed".into(),
+            session_id: SAVED_SID.into(),
+            name: "parked".into(),
+            cwd: std::env::temp_dir(),
+            kind: Kind::Interactive,
+            state: None,
+            status: None,
+            waiting_for: Some("permission prompt".into()),
+            pid: Some(1),
+            started_at: None,
+        });
+        v.invalidate_tree();
+        let [hand, dock] = [hand, dock].map(|saved| v.push_tab(saved.title().to_string(), TabKind::Saved(saved.clone()), saved.cwd().map(Path::to_path_buf), cx));
+        [hand, dock]
+    });
+    draw(view, cx);
+    ids
+}
+
+#[gpui::test]
+fn a_restored_session_tab_shows_its_session_in_open_tabs(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let [hand, dock] = saved_tabs(&view, cx);
+
+    let rows = view.read_with(cx, |v, cx| v.open_tab_rows(cx));
+    let warning = cx.update(|_, cx| theme::ActiveTheme::theme(cx).status().warning);
+    for id in [hand, dock] {
+        let row = rows.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("row {id}"));
+        let (session, look) = row.session.as_ref().unwrap_or_else(|| panic!("placeholder {id} shows its session"));
+        assert_eq!(session.session.session_id, SAVED_SID);
+        assert_eq!(crate::fleet::State::of_row(session).word(), "waiting");
+        assert_eq!(look.waiting_for.as_deref(), Some("waiting for: permission prompt"));
+        assert_eq!(cx.update(|_, cx| look.chrome.fills(cx).rest), Some(warning.opacity(0.12)), "the blocked band");
+    }
+    let painted = keys(&view, cx);
+    assert!(painted.contains(&format!("open-tab-waiting-{hand}")), "the waiting-for line paints under the placeholder's row");
 }
