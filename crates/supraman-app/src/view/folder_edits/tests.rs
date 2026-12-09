@@ -307,7 +307,7 @@ fn a_move_or_show_subfolders_of_a_folder_no_longer_at_its_position_is_refused() 
 #[test]
 fn exclude_and_include_write_the_childs_path_while_its_parent_still_holds_it() {
     let home = tempfile::tempdir().unwrap();
-    let (a, b) = (PathBuf::from(r"C:\demolpha"), PathBuf::from(r"C:\demoeta"));
+    let (a, b) = (PathBuf::from(r"C:\demo\alpha"), PathBuf::from(r"C:\demo\beta"));
     add(home.path(), &a, None).unwrap();
     let web = a.join("web");
     assert_eq!(run(home.path(), &FolderEdit::ExcludeFolder { pos: Pos::top(0), path: web.clone() }).unwrap(), "Excluded web.");
