@@ -224,6 +224,19 @@ fn in_a_narrow_column_the_leads_name_is_cut_with_an_ellipsis_and_nothing_overlap
 }
 
 #[gpui::test]
+fn in_a_scoped_view_the_leads_name_is_cut_under_the_views_scope(cx: &mut TestAppContext) {
+    let f = Fixture::copy();
+    std::fs::write(f.dir.join("new.txt"), b"new\n").unwrap();
+    let live = Live::default();
+    let (view, cx) = test_support::open(&f.dir, Opts::default().following(live.clone()).background().size(900., 600.).scope("panel"), cx);
+    let long = "fm-a-session-whose-name-is-far-too-long-for-the-message-column";
+    set(&live, vec![session(long, f.dir.clone(), Activity::Working, None)], &view, cx);
+    let hits = repaint(&view, cx);
+    assert!(supraman_ui::clipped::cut_at(&hits.key("git-agent-0-name")).is_some(), "the name cut under {}", hits.key("git-agent-0-name"));
+    assert!(supraman_ui::clipped::cut_at("git-agent-0-name").is_none(), "no cut under the bare key, which another view's row would share");
+}
+
+#[gpui::test]
 fn a_write_while_a_session_works_here_runs_without_a_question(cx: &mut TestAppContext) {
     let f = Fixture::copy();
     std::fs::write(f.dir.join("new.txt"), b"new\n").unwrap();

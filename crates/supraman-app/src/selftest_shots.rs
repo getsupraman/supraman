@@ -726,9 +726,10 @@ async fn git_agent(view: &Entity<FleetView>, dir: &Path, side: &Path, out: &Path
     sleep(cx, Duration::from_millis(800)).await;
     let shot = capture(out.join("supraman-git-worktree.png"), None, cx).await?;
     println!("shot: {}", shot.display());
-    crate::selftest_git::resize(view, gpui::size(window.width * 0.75, window.height), cx).await?;
+    // the commit panel stacks under the graph below the width it needs beside it, so the graph cuts the row only well below that
+    crate::selftest_git::resize(view, gpui::size(window.width * 0.68, window.height), cx).await?;
     crate::selftest::until(view, cx, Duration::from_secs(10), "the agent row's name cut in the narrower window", |v| {
-        (v.hits.borrow().contains_key("git-agent-0") && supraman_ui::clipped::cut_at("git-agent-0-name").is_some()).then_some(())
+        (v.hits.borrow().contains_key("git-agent-0") && supraman_ui::clipped::cut_at(&v.hits.key("git-agent-0-name")).is_some()).then_some(())
     })
     .await?;
     sleep(cx, Duration::from_millis(800)).await;
