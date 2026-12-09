@@ -164,12 +164,15 @@ pub fn spawned_here() -> usize {
 /// For [`Kill::Tree`] the child starts suspended and resumes inside its job, so nothing it starts escapes.
 fn spawn(cmd: &mut Command, kill: Kill) -> std::io::Result<(Child, Option<Job>)> {
     SPAWNED.set(SPAWNED.get() + 1);
+    platform::process::keep_own_stdio();
     if kill == Kill::Child {
         return Ok((no_window(cmd).spawn()?, None));
     }
     let spawned = suspended(cmd).spawn();
     no_window(cmd);
     let mut child = spawned?;
+    #[cfg(all(test, windows))]
+    tests::exit_if_asked(&child);
     let job = Job::adopt(&child);
     if let Err(e) = resume(&child) {
         terminate(&mut child, job.as_ref());
@@ -410,6 +413,68 @@ mod tests {
         assert!(bare.is_empty(), "start these through supraman_core::process::command: {bare:?}");
         assert_eq!(own_uses.len(), 1, "only `command` itself: {own_uses:?}");
         assert!(kills.is_empty(), "end a pid through platform::process::terminate_started, never a pid another process took since: {kills:?}");
+    }
+
+    static EXIT_IN_SPAWN: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+    /// The seam between std's spawn and the job: a helper process that asked exits here, its child left suspended.
+    pub(super) fn exit_if_asked(child: &Child) {
+        if let Some(pid_file) = EXIT_IN_SPAWN.get() {
+            std::fs::write(pid_file, child.id().to_string()).unwrap();
+            std::process::exit(0);
+        }
+    }
+
+    const EXIT_IN_SPAWN_VAR: &str = "SUPRAMAN_TEST_EXIT_IN_SPAWN";
+
+    /// Run as a helper by the test below: exits between its child's spawn and its job.
+    #[test]
+    fn helper_exits_inside_spawn() {
+        let Some(pid_file) = std::env::var_os(EXIT_IN_SPAWN_VAR) else { return };
+        EXIT_IN_SPAWN.set(pid_file.into()).unwrap();
+        let _ = run_bytes(command("cmd").args(["/c", "exit", "0"]), Some(b"x".to_vec()), Duration::from_secs(30), Kill::Tree);
+        unreachable!("exited inside spawn");
+    }
+
+    // The orphan stays suspended (no job yet) until the follow-up creates it inside its job; it holds no caller's pipe.
+    #[test]
+    fn a_child_orphaned_inside_spawn_holds_none_of_its_callers_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("orphan");
+        let mut helper = command(std::env::current_exe().unwrap())
+            .args(["--exact", "process::tests::helper_exits_inside_spawn", "--nocapture"])
+            .env(EXIT_IN_SPAWN_VAR, &pid_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (closed, eof) = mpsc::channel();
+        for pipe in [helper.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>), helper.stderr.take().map(|p| Box::new(p) as _)] {
+            let closed = closed.clone();
+            let mut pipe = pipe.unwrap();
+            thread::spawn(move || {
+                let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+                let _ = closed.send(());
+            });
+        }
+        helper.wait().unwrap();
+        let orphan = eventually(Duration::from_secs(30), "the helper wrote its orphan's pid", polled(Duration::from_millis(20)), || {
+            std::fs::read_to_string(&pid_file).ok()?.trim().parse::<u32>().ok()
+        });
+        let start = started(orphan);
+        let closes = std::cell::Cell::new(0);
+        let wake = |left| {
+            if eof.recv_timeout(left).is_ok() {
+                closes.set(closes.get() + 1);
+            }
+        };
+        let both_closed = wait_until(Duration::from_secs(10), wake, || closes.get() == 2);
+        if let Some(start) = start {
+            terminate_started(orphan, start);
+        }
+        assert!(start.is_some(), "the orphan was left, suspended, for the check to mean anything");
+        assert!(both_closed, "the helper's stdout and stderr stayed open after it exited: its orphan holds them");
     }
 
     /// Windows PowerShell, a real exe: `pwsh` can be a Store alias whose process is no descendant of the caller.

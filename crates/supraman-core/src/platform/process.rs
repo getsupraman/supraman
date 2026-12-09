@@ -20,6 +20,31 @@ pub(crate) fn suspended(command: &mut Command) -> &mut Command {
     command.creation_flags(CREATE_NO_WINDOW | windows::Win32::System::Threading::CREATE_SUSPENDED.0)
 }
 
+/// Makes this process's own stdin, stdout and stderr uninheritable, once: a child created while every inheritable
+/// handle passes to it holds none of its caller's pipes (cargo's stderr), even orphaned before [`resume`].
+/// std hands them on to a child that asks (`Stdio::inherit`) by an inheritable duplicate of its own.
+#[cfg(windows)]
+pub(crate) fn keep_own_stdio() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        use windows::Win32::Foundation::{HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
+        use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: this process's own std handle, only its inherit flag changed; a missing one is skipped.
+            unsafe {
+                if let Ok(handle) = GetStdHandle(which)
+                    && !handle.is_invalid()
+                {
+                    let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
+                }
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub(crate) fn keep_own_stdio() {}
+
 /// Started as asked: [`resume`] has nothing to resume here.
 #[cfg(not(windows))]
 pub(crate) fn suspended(command: &mut Command) -> &mut Command {
