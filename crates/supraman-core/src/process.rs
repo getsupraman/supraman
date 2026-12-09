@@ -436,7 +436,7 @@ mod tests {
         unreachable!("exited inside spawn");
     }
 
-    // The orphan stays suspended (no job yet) until the follow-up creates it inside its job; it holds no caller's pipe.
+    // The orphan stays suspended in no job (backlog spawn-in-job); it holds no caller's pipe.
     #[test]
     fn a_child_orphaned_inside_spawn_holds_none_of_its_callers_pipes() {
         let dir = tempfile::tempdir().unwrap();
