@@ -135,9 +135,22 @@ function Invoke-Watched([string]$program, [object[]]$rest) {
     $start.RedirectStandardError = $true
     $p = [Diagnostics.Process]::Start($start)
     $kept = New-Object Collections.Generic.List[string]
-    while ($null -ne ($line = $p.StandardError.ReadLine())) {
-        [Console]::Error.WriteLine($line)
-        if ($line -match 'LNK(2019|2001|1120)') { $kept.Add($line) }
+    # A process cargo left may hold the pipe open past cargo's exit: drain for a grace, then go on without it.
+    $exited = $null
+    $next = $p.StandardError.ReadLineAsync()
+    while ($true) {
+        if ($next.Wait(100)) {
+            $line = $next.Result
+            if ($null -eq $line) { break }
+            [Console]::Error.WriteLine($line)
+            if ($line -match 'LNK(2019|2001|1120)') { $kept.Add($line) }
+            $next = $p.StandardError.ReadLineAsync()
+        }
+        if ($null -eq $exited -and $p.HasExited) { $exited = [Diagnostics.Stopwatch]::StartNew() }
+        if ($exited -and $exited.Elapsed.TotalSeconds -ge 2) {
+            [Console]::Error.WriteLine('heavy-lock: a process cargo left still holds its stderr; not waiting for it')
+            break
+        }
     }
     $p.WaitForExit()
     @{ code = $p.ExitCode; lnk = $kept.ToArray() }
