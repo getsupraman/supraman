@@ -946,7 +946,7 @@ impl FleetView {
         let word_color = if row.foreign || !matches!(state, fleet::State::Live(_)) { secondary(cx) } else { mark.color() };
         let marks = self.sidebar.search_marks.get(&s.session_id);
         let tree_key = format!("session-{}{at}", s.session_id);
-        let star = self.session_star(row, &at, cx);
+        let star = self.session_star(row, format!("session-group-{}{at}", s.session_id).into(), format!("star-{}{at}", s.session_id), cx);
         let action = self.session_open(place, row, cx);
         div()
             .flex()
@@ -1012,17 +1012,16 @@ impl FleetView {
         }
     }
 
-    fn session_star(&self, row: &SessionRow, at: &str, cx: &mut Context<Self>) -> button::Button {
+    fn session_star(&self, row: &SessionRow, group: SharedString, key: String, cx: &mut Context<Self>) -> button::Button {
         let (colors, status) = (cx.theme().colors().clone(), cx.theme().status().clone());
         let s = &row.session;
-        let group = SharedString::from(format!("session-group-{}{at}", s.session_id));
         let session_id = s.session_id.clone();
         let (icon, fg, tip) = if row.starred {
             (Icon::StarFilled, status.warning, "Unstar: shown only while it runs or stopped sessions are shown")
         } else {
             (Icon::Star, colors.text_muted, "Star: always shown, stopped or closed, however old")
         };
-        button::Button::new(&self.hits, format!("star-{}{at}", s.session_id)).icon(icon.svg(13., fg)).icon_only(px(SLOT)).reveal(group, self.is_marked(s) || row.starred)
+        button::Button::new(&self.hits, key).icon(icon.svg(13., fg)).icon_only(px(SLOT)).reveal(group, self.is_marked(s) || row.starred)
             .tooltip(Tooltip::text(tip))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();

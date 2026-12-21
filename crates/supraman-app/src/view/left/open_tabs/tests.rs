@@ -153,3 +153,47 @@ fn a_restored_session_tab_shows_its_session_in_open_tabs(cx: &mut TestAppContext
     let painted = keys(&view, cx);
     assert!(painted.contains(&format!("open-tab-waiting-{hand}")), "the waiting-for line paints under the placeholder's row");
 }
+
+fn starred(view: &Entity<FleetView>, cx: &mut VisualTestContext) -> (bool, bool, bool) {
+    view.update(cx, |v, cx| {
+        let (_, place, row) = v.session_place(SID).expect("the parked session's place");
+        let menu = v.session_menu("", &place, &row, None, cx).iter().any(|item| item.label == "Unstar");
+        (v.stars.ids().contains(SID), row.starred, menu)
+    })
+}
+
+/// Whether the Open Tabs star of `tab` is laid out hidden until its row is hovered.
+fn star_hidden_at_rest(view: &Entity<FleetView>, tab: u64, cx: &mut VisualTestContext) -> bool {
+    view.update(cx, |v, cx| {
+        let row = v.open_tab_rows(cx).into_iter().find(|r| r.id == tab).expect("the session's row");
+        let (session, _) = row.session.expect("its session");
+        let mut star = v.session_star(&session, format!("open-tab-group-{tab}").into(), format!("open-tab-star-{tab}"), cx).build(cx);
+        gpui::Styled::style(&mut star).opacity == Some(0.)
+    })
+}
+
+#[gpui::test]
+fn a_session_tab_s_star_in_open_tabs_stars_the_session_as_the_tree_s_does(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let [blocked, plain, docked, panel] = three_tabs(&view, cx);
+    view.update(cx, |v, cx| v.activate_tab(plain, cx));
+    draw(&view, cx);
+
+    let painted = keys(&view, cx);
+    assert!(painted.contains(&format!("open-tab-star-{blocked}")), "the session tab's star is laid out");
+    for id in [plain, docked, panel] {
+        assert!(!painted.contains(&format!("open-tab-star-{id}")), "tab {id} runs no session: no star");
+    }
+    assert_eq!(starred(&view, cx), (false, false, false));
+    assert!(star_hidden_at_rest(&view, blocked, cx), "unstarred and its tab not shown: the star waits for the row's hover");
+
+    click(&view, &format!("open-tab-star-{blocked}"), cx);
+    assert_eq!(starred(&view, cx), (true, true, true), "the click stars it: stars, the tree's row and the session menu agree");
+    assert_eq!(view.read_with(cx, |v, _| v.active), Some(plain), "the star's click does not activate the row's tab");
+    assert!(keys(&view, cx).contains(&format!("open-tab-star-{blocked}")));
+    assert!(!star_hidden_at_rest(&view, blocked, cx), "starred: the filled star shows without a hover");
+
+    click(&view, &format!("open-tab-star-{blocked}"), cx);
+    assert_eq!(starred(&view, cx), (false, false, false), "a second click unstars it");
+    assert!(star_hidden_at_rest(&view, blocked, cx));
+}

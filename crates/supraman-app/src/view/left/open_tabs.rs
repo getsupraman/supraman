@@ -128,6 +128,7 @@ impl FleetView {
             cx.stop_propagation();
             this.close_tab(id, cx);
         }));
+        let star = row.session.as_ref().map(|(session, _)| self.session_star(session, group.clone(), format!("open-tab-star-{id}"), cx));
         let line = div()
             .flex()
             .items_center()
@@ -135,6 +136,7 @@ impl FleetView {
             .h(px(SESSION_LINE))
             .child(self.open_tab_lead(row, cx))
             .child(div().flex_1())
+            .children(star)
             .child(close);
         let waiting = look.and_then(|l| l.waiting_for).map(|w| {
             clipped(format!("open-tab-waiting-{id}"), w, false)
