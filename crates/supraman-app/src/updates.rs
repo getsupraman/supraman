@@ -1,6 +1,6 @@
 //! The update check's loop, its banner and Settings → About's line.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -495,6 +495,80 @@ impl FleetView {
     }
 }
 
+/// Why a ready update is not applied at start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skip {
+    NotTheApp,
+    NotInstalled,
+    CheckOff,
+    NoneReady,
+    NotNewer,
+    Failed,
+    Dismissed,
+    /// `sm update apply` did not start.
+    NotStarted,
+}
+
+/// Whether this start may apply anything: the one instance of the app (no selftest mode), an installed release, `[updates] check` on.
+fn may_apply(app: bool, installed: bool, check: bool) -> Result<(), Skip> {
+    match (app, installed, check) {
+        (false, _, _) => Err(Skip::NotTheApp),
+        (_, false, _) => Err(Skip::NotInstalled),
+        (_, _, false) => Err(Skip::CheckOff),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `ready` is applied over `running`: newer, its last apply not failed, not dismissed.
+fn wanted(running: &Version, ready: Option<&Version>, failed: Option<&Version>, dismissed: Option<&Version>) -> Result<(), Skip> {
+    let ready = ready.ok_or(Skip::NoneReady)?;
+    if ready <= running {
+        return Err(Skip::NotNewer);
+    }
+    if failed == Some(ready) {
+        return Err(Skip::Failed);
+    }
+    if dismissed.is_some_and(|d| d >= ready) {
+        return Err(Skip::Dismissed);
+    }
+    Ok(())
+}
+
+/// At start, before any window: a ready release newer than `source.running` handed to `sm update apply` as Update
+/// does; `Ok((version, pid))` when the caller should exit. Blocking.
+pub fn apply_at_start(app: bool, home: &Path, source: &Source, target: &Target) -> Result<(String, u32), Skip> {
+    let installed = app && target.install.join(install::VERSION).is_file();
+    let check = installed && supraman_core::Settings::load(home).map_or(true, |s| s.updates.check);
+    may_apply(app, installed, check)?;
+    let ready = updates::ready(home, source);
+    let failed = updates::failed_apply(home, &source.running).map(|(v, _)| v);
+    let ready_version = ready.as_ref().and_then(|r| Version::parse(r.version()).ok());
+    wanted(&source.running, ready_version.as_ref(), failed.as_ref(), updates::dismissed(home).as_ref())?;
+    let ready = ready.ok_or(Skip::NoneReady)?;
+    match start_apply(&ready, target) {
+        Ok(pid) => Ok((ready.version().to_string(), pid)),
+        Err(why) => {
+            log::warn!("update to {} at start: {why}", ready.version());
+            Err(Skip::NotStarted)
+        }
+    }
+}
+
+/// [`apply_at_start`] for this install; `true` once `sm update apply` runs and this process should exit.
+pub fn handed_over_at_start(app: bool, home: &Path) -> bool {
+    let running = updates::running_version(env!("CARGO_PKG_VERSION"), install::exe_dir().ok().as_deref());
+    match apply_at_start(app, home, &Source::github(running), &Target::this_install()) {
+        Ok((version, pid)) => {
+            log::info!("startup: handed over to Supraman {version}: sm update apply runs as pid {pid}");
+            true
+        }
+        Err(skip) => {
+            log::debug!("startup: no update applied ({skip:?})");
+            false
+        }
+    }
+}
+
 fn start_apply(ready: &Ready, target: &Target) -> Result<u32, String> {
     let mut cmd = supraman_core::process::command(&ready.helper);
     cmd.args(["update", "apply", "--from"])
@@ -719,6 +793,64 @@ mod tests {
         assert_eq!(holder.read_with(cx, |h, _| (h.0.stage.clone(), h.0.offered().map(|a| a.version().to_string()))), (Stage::Idle, Some(NEXT.into())));
         assert_eq!(zips(&fake), 0);
         assert!(!updates::version_dir(home.path(), NEXT).exists());
+    }
+
+    #[test]
+    fn only_the_installed_app_with_checks_on_applies_at_start() {
+        assert_eq!(may_apply(true, true, true), Ok(()));
+        assert_eq!(may_apply(false, true, true), Err(Skip::NotTheApp), "a selftest mode or a second instance");
+        assert_eq!(may_apply(true, false, true), Err(Skip::NotInstalled), "a dev build");
+        assert_eq!(may_apply(true, true, false), Err(Skip::CheckOff));
+    }
+
+    #[test]
+    fn a_newer_ready_version_is_applied_unless_it_failed_or_was_dismissed() {
+        let v = |s: &str| Version::parse(s).unwrap();
+        let (running, ready) = (v("0.1.0"), v("0.2.0"));
+        assert_eq!(wanted(&running, Some(&ready), None, None), Ok(()));
+        assert_eq!(wanted(&running, Some(&ready), Some(&v("0.1.5")), Some(&v("0.1.9"))), Ok(()), "an older failure or dismissal");
+        assert_eq!(wanted(&running, None, None, None), Err(Skip::NoneReady));
+        assert_eq!(wanted(&ready, Some(&ready), None, None), Err(Skip::NotNewer));
+        assert_eq!(wanted(&running, Some(&ready), Some(&ready), None), Err(Skip::Failed), "the loop guard");
+        assert_eq!(wanted(&running, Some(&ready), None, Some(&ready)), Err(Skip::Dismissed));
+        assert_eq!(wanted(&running, Some(&ready), None, Some(&v("0.3.0"))), Err(Skip::Dismissed));
+    }
+
+    /// A home holding release [`NEXT`] ready, the source that verifies it and a target over `install`.
+    fn ready_at_start(home: &Path, install: &Path, cx: &mut gpui::TestAppContext) -> (Source, Target, Ready) {
+        let (_fake, holder) = started(home, install, cx);
+        cx.run_until_parked();
+        let (stage, source) = holder.read_with(cx, |h, _| (h.0.stage.clone(), h.0.source.lock().unwrap().clone()));
+        let Stage::Ready(ready) = stage else { panic!("{stage:?}") };
+        let target = Target { install: install.to_path_buf(), wait_pid: None, quit: false, restart_args: Vec::new() };
+        (source, target, ready)
+    }
+
+    #[gpui::test]
+    fn at_start_a_ready_release_goes_to_its_helper_and_nothing_else_does(cx: &mut gpui::TestAppContext) {
+        let (home, install) = (tempfile::tempdir().unwrap(), installed());
+        let (source, target, ready) = ready_at_start(home.path(), install.path(), cx);
+        assert_eq!(apply_at_start(false, home.path(), &source, &target), Err(Skip::NotTheApp));
+        let dev = Target { install: home.path().join("dev"), ..target.clone() };
+        assert_eq!(apply_at_start(true, home.path(), &source, &dev), Err(Skip::NotInstalled));
+        assert!(ready.dir.join(updates::READY_FILE).is_file(), "a declined start touches nothing");
+        assert_eq!(apply_at_start(true, home.path(), &source, &target), Err(Skip::NotStarted), "the test release's sm-update.exe is no program");
+
+        std::fs::write(ready.dir.join(updates::APPLY_LOG), "t apply a over b\nt failed: supraman.exe is locked\n").unwrap();
+        assert_eq!(apply_at_start(true, home.path(), &source, &target), Err(Skip::Failed));
+        std::fs::remove_file(ready.dir.join(updates::APPLY_LOG)).unwrap();
+
+        updates::dismiss(home.path(), NEXT).unwrap();
+        assert_eq!(apply_at_start(true, home.path(), &source, &target), Err(Skip::Dismissed));
+    }
+
+    #[gpui::test]
+    fn at_start_a_ready_release_whose_files_changed_is_not_applied(cx: &mut gpui::TestAppContext) {
+        let (home, install) = (tempfile::tempdir().unwrap(), installed());
+        let (source, target, ready) = ready_at_start(home.path(), install.path(), cx);
+        std::fs::write(ready.release.join("VERSION"), "version 66.6.6\n").unwrap();
+        assert_eq!(apply_at_start(true, home.path(), &source, &target), Err(Skip::NoneReady));
+        assert!(!ready.dir.join(updates::READY_FILE).exists());
     }
 
     #[gpui::test]

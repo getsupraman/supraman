@@ -265,7 +265,14 @@ fn main() {
     if let Some(pid) = relaunched.as_ref().and_then(|r| r.after) {
         elevate::wait_for_exit(pid, elevate::AFTER_WITHIN);
     }
-    let instance = single_instance(mode, home, relaunched.is_some());
+    let instance = single_instance(mode, home.clone(), relaunched.is_some());
+    // sm update apply waits for this pid; the restarted Supraman takes the lock after it.
+    if let Some(home) = home.as_deref()
+        && updates::handed_over_at_start(mode == Mode::App && instance.is_some(), home)
+    {
+        drop(instance);
+        std::process::exit(0);
+    }
     #[cfg(feature = "selftest")]
     prepare_selftest(mode);
     let (commands, received) = futures::channel::mpsc::unbounded::<Command>();

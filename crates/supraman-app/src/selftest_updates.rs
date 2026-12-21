@@ -230,9 +230,38 @@ async fn install_steps(view: &Entity<FleetView>, home: &Path, install: &Path, ma
     if !applied.contains(" done\n") || !applied.contains(" started ") {
         bail!("apply.log: {applied}");
     }
+    let at_start = applied_at_start(view, home, install, marker, sm, cx).await?;
     Ok(format!(
-        "v{NEXT} over a temp install: the zip showed '{line}', sm update apply swapped it in (VERSION {NEXT}, gone.txt removed) and started the stub supraman.exe"
+        "v{NEXT} over a temp install: the zip showed '{line}', sm update apply swapped it in (VERSION {NEXT}, gone.txt removed) and started the stub supraman.exe; {at_start}"
     ))
+}
+
+/// The install put back to 0.1.0 with v99.1.0 still ready: the start-up's own apply (main's, short of its exit) swaps it in and restarts the stub.
+async fn applied_at_start(view: &Entity<FleetView>, home: &Path, install: &Path, marker: &Path, sm: &[u8], cx: &mut AsyncWindowContext) -> anyhow::Result<String> {
+    let started = marker.join("bin").join("sm.exe");
+    std::fs::remove_file(&started)?;
+    std::fs::write(install.join("VERSION"), "version 0.1.0\n")?;
+    std::fs::write(install.join("supraman.exe"), "the old app")?;
+    let (source, target) = view.read_with(cx, |v, _| (v.updates.source.lock().unwrap_or_else(|e| e.into_inner()).clone(), v.updates.target.clone()));
+    let at = home.to_path_buf();
+    let declined = cx.background_executor().spawn({
+        let (at, source, target) = (at.clone(), source.clone(), target.clone());
+        async move { crate::updates::apply_at_start(false, &at, &source, &target) }
+    });
+    if let Ok((applied, _)) = declined.await {
+        bail!("outside the app the start-up applied v{applied}");
+    }
+    let handed = cx.background_executor().spawn(async move { crate::updates::apply_at_start(true, &at, &source, &target) }).await;
+    let (version, _) = handed.map_err(|skip| anyhow!("the start-up did not apply the ready v{NEXT}: {skip:?}"))?;
+    let log = updates::version_dir(home, NEXT).join(updates::APPLY_LOG);
+    until_with(cx, Duration::from_secs(30), "the stub supraman.exe restarted after the start-up's apply", |_| started.exists().then_some(())).await.map_err(|e| {
+        anyhow!("{e}; apply.log: {}", std::fs::read_to_string(&log).unwrap_or_default())
+    })?;
+    let now = std::fs::read_to_string(install.join("VERSION"))?;
+    if version != NEXT || !now.starts_with(&format!("version {NEXT}")) || std::fs::read(install.join("supraman.exe"))? != sm {
+        bail!("after the start-up's apply of {version}: VERSION {now:?}");
+    }
+    Ok(format!("at start, a ready v{NEXT} over 0.1.0 was declined outside the app, then applied and the stub restarted on {NEXT}"))
 }
 
 async fn checked(view: &Entity<FleetView>, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
