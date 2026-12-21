@@ -598,27 +598,35 @@ impl FleetView {
                 cx.stop_propagation();
                 this.dismiss_update(cx);
             }));
-        let mut actions = div().flex().flex_wrap().gap_2().pt_2();
-        match stage {
-            Stage::Downloading { .. } => {
-                actions = actions.child(button::Button::new(&self.hits, "update-cancel").label("Cancel").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        let (notes, install, cancel) = match stage {
+            Stage::Downloading { .. } => (false, false, true),
+            Stage::Preparing { .. } => (false, true, true),
+            Stage::Applying => (false, false, false),
+            Stage::Idle | Stage::Ready(_) | Stage::Failed(_) => (true, true, false),
+        };
+        let actions = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .pt_2()
+            .when(notes, |d| {
+                d.child(button::Button::new(&self.hits, "update-notes").label("What's new").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.update_notes(cx);
+                })))
+            })
+            .when(install, |d| {
+                d.child(button::Button::new(&self.hits, "update-install").label("Update").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.run_update(cx);
+                })))
+            })
+            .when(cancel, |d| {
+                d.child(button::Button::new(&self.hits, "update-cancel").label("Cancel").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     this.cancel_update(cx);
-                })));
-            }
-            Stage::Applying => {}
-            Stage::Idle | Stage::Failed(_) => {
-                actions = actions
-                    .child(button::Button::new(&self.hits, "update-notes").label("What's new").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.update_notes(cx);
-                    })))
-                    .child(button::Button::new(&self.hits, "update-install").label("Update").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.run_update(cx);
-                    })));
-            }
-        }
+                })))
+            });
         let line = self.updates.stage_line().map(|line| {
             div()
                 .id("update-stage")
@@ -635,7 +643,7 @@ impl FleetView {
                 .relative()
                 .mx_3()
                 .my_2()
-                .child(banner::dismissable(SharedString::from(format!("Supraman {version} is available")), dismiss))
+                .child(banner::dismissable(SharedString::from(self.updates.headline(&version)), dismiss))
                 .children(line)
                 .child(actions)
                 .child(hit_target(&self.hits, "update-notice".into()))

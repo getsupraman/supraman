@@ -135,20 +135,28 @@ on your desktop to watch it; it can then take your focus and read your held keys
 
 ## How Supraman updates itself
 
-The banner's **Update** (`crate::updates::install_update`) does the whole update; a build with no `VERSION` beside
-`supraman.exe` (a dev build) or a release without its zip opens the release page instead.
+A newer release is readied as soon as a check finds it, and the banner's **Update**
+(`crate::updates::install_update`) only installs it; a build with no `VERSION` beside `supraman.exe` (a dev build) or
+a release without its zip opens the release page instead.
 
-1. **Ask.** With sessions attached in tabs it asks once: Supraman restarts; the sessions keep running in the background.
-2. **Download** (`supraman_workman::updates::download`, off the UI thread): the release's zip into
-   `<home>\updates\<version>\` as `<zip>.part`, the banner showing `Downloading 12 of 48 MB` and Cancel. More bytes
-   than the signed manifest's `size` stop it. The zip is trusted only through the verified manifest:
-   `Manifest::check_zip` (size and sha256); a mismatch deletes it and the banner says why, and nothing else changes.
-   A zip already there that matches is not downloaded again.
-3. **Unpack** (`supraman_core::install::unpack`) into `<home>\updates\<version>\Supraman\`; an entry outside
-   `Supraman\`, absolute, with a drive, `..` or a symlink refuses the whole zip before anything is written. Its
-   `VERSION` must be the manifest's version.
-4. **Hand over.** The new `sm.exe` is copied to `<home>\updates\<version>\sm-update.exe` (never run from the install
-   folder it replaces) and started detached:
+1. **Prepare** (`supraman_workman::updates::prepare_if_on`, off the UI thread, one at a time) after a check offers a
+   release newer than this build and not dismissed, in an installed build, while `[updates] check` and `[updates]
+   download` (Settings → About, Download updates; on by default) are on; otherwise Update prepares it first.
+   `prepare` downloads the release's zip into `<home>\updates\<version>\` as `<zip>.part`, the banner showing
+   `Downloading 12 of 48 MB` and Cancel. More bytes than the signed manifest's `size` stop it. The zip is trusted only
+   through the verified manifest: `Manifest::check_zip` (size and sha256); a mismatch deletes it and the banner says
+   why, and nothing else changes. A zip already there that matches is not downloaded again. It is unpacked
+   (`supraman_core::install::unpack`) into `<home>\updates\<version>\Supraman\`; an entry outside `Supraman\`,
+   absolute, with a drive, `..` or a symlink refuses the whole zip before anything is written, and its `VERSION` must
+   be the manifest's version. The new `sm.exe` is copied to `<home>\updates\<version>\sm-update.exe` (never run from
+   the install folder it replaces). Last, `ready.json` is written beside them: the manifest and its `.sig` as
+   published, the zip's name, `Supraman`, `sm-update.exe` and the sha256 of every unpacked file. Older versions'
+   folders go once a newer one is ready. The banner then says `Update ready: Supraman <version>`.
+2. **Ask.** With sessions attached in tabs it asks once: Supraman restarts; the sessions keep running in the background.
+3. **Check again** (`supraman_workman::updates::ready`, also what a start reads): the signature, the zip, every
+   unpacked file (no more, no fewer) and `sm-update.exe` against `ready.json`. A release that no longer verifies loses
+   its `ready.json` and is prepared again (step 1); one that does is used as it is, with no request and no unpack.
+4. **Hand over.** `sm-update.exe` is started detached:
    `sm-update.exe update apply --from <unpacked> --to <install> --log <home>\updates\<version>\apply.log --restart <install>\supraman.exe --wait-pid <pid>`.
    Then Supraman quits normally (attached tabs detach; their sessions keep running).
 5. **Apply** (`supraman_core::install::apply`): waits up to 60 s for the pid (still running: nothing changes, nothing

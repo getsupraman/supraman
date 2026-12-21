@@ -878,17 +878,8 @@ mod tests {
         assert_eq!(failed_apply(home.path(), &Version::new(0, 1, 0)).map(|(v, _)| v), Some(Version::new(0, 3, 0)));
     }
 
-    /// Release `version` of `zip` on `fake` as a check finds it, its manifest signed by `key(1)`.
     fn serve_zip(fake: &FakeWorkman, version: &str, zip: &[u8]) {
-        let base = fake.base().to_string();
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(tmp.path(), zip).unwrap();
-        let (sha256, size) = supraman_core::update::sha256_file(tmp.path()).unwrap();
-        let bytes = Manifest { sha256, size, ..manifest(version) }.to_bytes();
-        fake.set(LATEST, Answer::json(release(&base, &format!("v{version}"))).api(None));
-        fake.set(MANIFEST_AT, Answer::text(String::from_utf8(bytes.clone()).unwrap()).api(None));
-        fake.set(SIG_AT, Answer::text(String::from_utf8(sign(&bytes, &key(1))).unwrap()).api(None));
-        fake.set("/download/zip", Answer::bytes(zip.to_vec()));
+        fake.serve_release(version, zip, &key(1));
     }
 
     fn found(home: &Path, source: &Source) -> Available {

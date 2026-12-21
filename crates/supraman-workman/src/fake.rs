@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 use crate::auth::form_decode;
 
 const STREAM_TARGET: &str = "/api/stream";
+/// Where [`FakeWorkman::serve_release`] serves the zip.
+pub const RELEASE_ZIP: &str = "/download/zip";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seen {
@@ -322,6 +324,37 @@ impl FakeWorkman {
 
     pub fn base(&self) -> &str {
         &self.base
+    }
+
+    /// Release `version` of `zip` as GitHub's latest: its manifest signed by `signer`, the zip at [`RELEASE_ZIP`].
+    pub fn serve_release(&self, version: &str, zip: &[u8], signer: &supraman_core::update::SigningKey) {
+        let manifest = supraman_core::update::Manifest {
+            version: version.into(),
+            commit: "c52996b".into(),
+            zip: format!("Supraman-{version}.zip"),
+            sha256: supraman_core::hex::encode(&Sha256::digest(zip)),
+            size: zip.len() as u64,
+            published: "2026-11-02T10:00:00Z".into(),
+            notes_url: None,
+        };
+        let bytes = manifest.to_bytes();
+        let base = &self.base;
+        let release = serde_json::json!({
+            "tag_name": format!("v{version}"),
+            "html_url": format!("{base}/releases/v{version}"),
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {"name": "supraman-update.json", "browser_download_url": format!("{base}/download/supraman-update.json")},
+                {"name": "supraman-update.json.sig", "browser_download_url": format!("{base}/download/supraman-update.json.sig")},
+                {"name": manifest.zip, "browser_download_url": format!("{base}{RELEASE_ZIP}")},
+            ],
+        });
+        let text = |b: Vec<u8>| Answer::text(String::from_utf8(b).expect("a manifest and its signature are text")).api(None);
+        self.set("/repos/getsupraman/supraman/releases/latest", Answer::json(release.to_string()).api(None));
+        self.set("/download/supraman-update.json", text(bytes.clone()));
+        self.set("/download/supraman-update.json.sig", text(supraman_core::update::sign(&bytes, signer)));
+        self.set(RELEASE_ZIP, Answer::bytes(zip.to_vec()));
     }
 
     /// The URL a `settings.toml` would name: `<base>/mcp`.

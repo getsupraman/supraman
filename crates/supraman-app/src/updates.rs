@@ -1,17 +1,18 @@
 //! The update check's loop, its banner and Settings → About's line.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures::StreamExt as _;
-use gpui::{AppContext as _, Context};
+use futures::future::Shared;
+use futures::{FutureExt as _, StreamExt as _};
+use gpui::{AppContext as _, Context, Task};
 use supraman_core::install;
 use supraman_core::platform::fs::exe_name;
 use supraman_core::update::Version;
 use supraman_runtime::nudge::{self, Nudge};
-use supraman_workman::updates::{self, Available, Checked, Downloaded, Outcome, Source};
+use supraman_workman::updates::{self, Available, Checked, Outcome, Ready, Source};
 
 use crate::view::{Confirm, Confirmed, FleetView};
 use supraman_core::open::Link;
@@ -87,10 +88,18 @@ impl Target {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stage {
     Idle,
+    /// The download Update asked for; the hand-over follows it.
     Downloading { done: u64, total: u64 },
+    /// A newer release downloaded unasked.
+    Preparing { done: u64, total: u64 },
+    Ready(Ready),
     Applying,
     Failed(String),
 }
+
+/// What [`updates::prepare`] gave, `None` when [`updates::prepare_if_on`] declined.
+type Prepared = Option<Result<Ready, String>>;
+pub type Job = Shared<Task<Prepared>>;
 
 fn mb(bytes: u64) -> String {
     let mb = bytes as f64 / 1_000_000.0;
@@ -110,6 +119,8 @@ pub struct Updates {
     pub target: Target,
     pub stage: Stage,
     cancel: Arc<AtomicBool>,
+    /// The one prepare running, which Update joins.
+    job: Option<Job>,
 }
 
 impl Updates {
@@ -133,7 +144,7 @@ impl Updates {
                 }
             })
             .detach();
-        Self { source, nudge, last: None, checking: false, checks: 0, dismissed: None, action: install_update, target, stage: Stage::Idle, cancel: Arc::default() }
+        Self { source, nudge, last: None, checking: false, checks: 0, dismissed: None, action: install_update, target, stage: Stage::Idle, cancel: Arc::default(), job: None }
     }
 
     fn follow<T: 'static>(home: PathBuf, shared: Arc<Mutex<Source>>, mut nudged: nudge::Nudged, of: fn(&mut T) -> &mut Updates, cx: &mut Context<T>) {
@@ -172,6 +183,7 @@ impl Updates {
                     if checked.is_some() {
                         u.last = checked;
                     }
+                    Self::prepare_unasked(of, this, home.clone(), cx);
                     cx.notify();
                 });
                 if alive.is_err() {
@@ -209,10 +221,111 @@ impl Updates {
         }
     }
 
+    /// After a check offers a release with its zip, while nothing is under way: [`updates::prepare_if_on`] in the background.
+    fn prepare_unasked<T: 'static>(of: fn(&mut T) -> &mut Updates, this: &mut T, home: PathBuf, cx: &mut Context<T>) {
+        let u = of(this);
+        let Some(available) = u.offered().filter(|a| a.zip_url.is_some()).cloned() else { return };
+        let free = match &u.stage {
+            Stage::Idle => true,
+            Stage::Ready(ready) => ready.version() != available.version(),
+            _ => false,
+        };
+        if free && u.job.is_none() {
+            let _ = Self::prepare(of, this, home, available, true, cx);
+        }
+    }
+
+    /// The running job, else a new one readying `available` off the UI thread; `unasked` as [`updates::prepare_if_on`] allows.
+    fn prepare<T: 'static>(of: fn(&mut T) -> &mut Updates, this: &mut T, home: PathBuf, available: Available, unasked: bool, cx: &mut Context<T>) -> Job {
+        let u = of(this);
+        if let Some(job) = &u.job {
+            return job.clone();
+        }
+        u.cancel.store(false, Ordering::Relaxed);
+        let (cancel, install) = (u.cancel.clone(), u.target.install.clone());
+        let source = u.source.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<(u64, u64)>();
+        let wanted = available.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move {
+                let mut shown = Instant::now();
+                let mut progress = |done: u64, total: u64| {
+                    if done == total || shown.elapsed() >= Duration::from_millis(100) {
+                        shown = Instant::now();
+                        let _ = tx.unbounded_send((done, total));
+                    }
+                };
+                if unasked {
+                    updates::prepare_if_on(&home, &wanted, &source, &install, &cancel, &mut progress)
+                } else {
+                    Some(updates::prepare(&home, &wanted, &source, &cancel, &mut progress))
+                }
+            })
+            .shared();
+        u.job = Some(job.clone());
+        let ran = job.clone();
+        cx.spawn(async move |this, cx| {
+            while let Some((done, total)) = rx.next().await {
+                let alive = this.update(cx, |this, cx| {
+                    of(this).progressed(done, total);
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+            let prepared = ran.clone().await;
+            this.update(cx, |this, cx| {
+                of(this).prepared(&ran, &available, prepared);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        job
+    }
+
+    fn progressed(&mut self, done: u64, total: u64) {
+        self.stage = match self.stage {
+            Stage::Downloading { .. } | Stage::Applying => Stage::Downloading { done, total },
+            Stage::Failed(_) => return,
+            _ => Stage::Preparing { done, total },
+        };
+    }
+
+    /// A job's end, unless Update waits for it.
+    fn prepared(&mut self, job: &Job, available: &Available, prepared: Prepared) {
+        if self.job.as_ref().is_some_and(|j| j.ptr_eq(job)) {
+            self.job = None;
+        }
+        if !matches!(self.stage, Stage::Idle | Stage::Preparing { .. } | Stage::Ready(_)) {
+            return;
+        }
+        self.stage = match prepared {
+            None if matches!(self.stage, Stage::Preparing { .. }) => Stage::Idle,
+            None => return,
+            Some(Ok(ready)) => Stage::Ready(ready),
+            Some(Err(_)) if self.cancel.load(Ordering::Relaxed) => Stage::Idle,
+            Some(Err(why)) => {
+                log::warn!("update to {}: {why}", available.version());
+                Stage::Failed(format!("The update to {} failed: {why}", available.version()))
+            }
+        };
+    }
+
+    /// The banner's title for the offered `version`.
+    pub fn headline(&self, version: &str) -> String {
+        match &self.stage {
+            Stage::Ready(ready) if ready.version() == version => format!("Update ready: Supraman {version}"),
+            _ => format!("Supraman {version} is available"),
+        }
+    }
+
     pub fn stage_line(&self) -> Option<String> {
         match &self.stage {
-            Stage::Idle => None,
-            Stage::Downloading { done, total } => Some(format!("Downloading {} of {} MB", mb(*done), mb(*total))),
+            Stage::Idle | Stage::Ready(_) => None,
+            Stage::Downloading { done, total } | Stage::Preparing { done, total } => Some(format!("Downloading {} of {} MB", mb(*done), mb(*total))),
             Stage::Applying => Some("Supraman restarts on the new version…".into()),
             Stage::Failed(why) => Some(why.clone()),
         }
@@ -242,7 +355,10 @@ impl Updates {
         let Some(last) = &self.last else { return "Not checked yet.".into() };
         let at = supraman_core::time::clock(last.at_ms);
         match &last.outcome {
-            Outcome::Available(a) if a.manifest.semver() > self.running() => format!("Supraman {} is available", a.version()),
+            Outcome::Available(a) if a.manifest.semver() > self.running() => match &self.stage {
+                Stage::Preparing { done, total } => format!("Downloading Supraman {}: {} of {} MB", a.version(), mb(*done), mb(*total)),
+                _ => self.headline(a.version()),
+            },
             Outcome::Available(_) | Outcome::UpToDate => format!("Up to date, checked {at}"),
             Outcome::Failed { reason } => format!("The check at {at} failed: {reason}"),
         }
@@ -281,47 +397,38 @@ impl FleetView {
     }
 
     pub fn cancel_update(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.updates.stage, Stage::Downloading { .. }) {
+        if matches!(self.updates.stage, Stage::Downloading { .. } | Stage::Preparing { .. }) {
             self.updates.cancel.store(true, Ordering::Relaxed);
             cx.notify();
         }
     }
 
+    /// Joins the running prepare, else starts one; its ready release is handed over.
     pub(crate) fn download_update(&mut self, available: Available, cx: &mut Context<Self>) {
         let Some(home) = self.home.clone() else { return };
-        let cancel = self.updates.cancel.clone();
-        cancel.store(false, Ordering::Relaxed);
-        self.updates.stage = Stage::Downloading { done: 0, total: available.manifest.size };
+        let u = &mut self.updates;
+        u.stage = match &u.stage {
+            Stage::Preparing { done, total } => Stage::Downloading { done: *done, total: *total },
+            Stage::Ready(ready) if ready.version() == available.version() => Stage::Applying,
+            _ => Stage::Downloading { done: 0, total: available.manifest.size },
+        };
         cx.notify();
-        let running = self.updates.running();
-        let (tx, mut rx) = futures::channel::mpsc::unbounded::<(u64, u64)>();
-        let wanted = available.clone();
-        let task = cx.background_executor().spawn(async move {
-            let mut shown = Instant::now();
-            updates::download(&home, &wanted, &running, &cancel, &mut |done, total| {
-                if done == total || shown.elapsed() >= Duration::from_millis(100) {
-                    shown = Instant::now();
-                    let _ = tx.unbounded_send((done, total));
-                }
-            })
-        });
+        let job = Updates::prepare(|v: &mut Self| &mut v.updates, self, home, available.clone(), false, cx);
         cx.spawn(async move |this, cx| {
-            while let Some((done, total)) = rx.next().await {
-                let alive = this.update(cx, |this, cx| {
-                    if matches!(this.updates.stage, Stage::Downloading { .. }) {
-                        this.updates.stage = Stage::Downloading { done, total };
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
+            let prepared = job.clone().await;
+            this.update(cx, |this, cx| {
+                if !matches!(this.updates.stage, Stage::Downloading { .. } | Stage::Applying) {
                     return;
                 }
-            }
-            let downloaded = task.await;
-            this.update(cx, |this, cx| {
-                match downloaded {
-                    Ok(downloaded) => this.hand_over(&available, &downloaded, cx),
-                    Err(why) => {
+                match prepared {
+                    None => {
+                        if this.updates.job.as_ref().is_some_and(|j| j.ptr_eq(&job)) {
+                            this.updates.job = None;
+                        }
+                        this.download_update(available, cx);
+                    }
+                    Some(Ok(ready)) => this.hand_over(&ready, cx),
+                    Some(Err(why)) => {
                         log::warn!("update to {}: {why}", available.version());
                         this.updates.stage = Stage::Failed(format!("The update to {} failed: {why}", available.version()));
                     }
@@ -333,22 +440,20 @@ impl FleetView {
         .detach();
     }
 
-    /// Starts `sm update apply` from a copy of the new `sm.exe` outside the install, then quits.
-    fn hand_over(&mut self, available: &Available, downloaded: &Downloaded, cx: &mut Context<Self>) {
-        let Some(home) = self.home.clone() else { return };
-        let dir = updates::version_dir(&home, available.version());
+    /// Starts `sm update apply` from the ready release's staged `sm-update.exe`, then quits.
+    fn hand_over(&mut self, ready: &Ready, cx: &mut Context<Self>) {
         let target = self.updates.target.clone();
-        let (release, available) = (downloaded.release.clone(), available.clone());
+        let ready = ready.clone();
         let started = cx.background_spawn({
-            let target = target.clone();
-            async move { start_apply(&dir, &release, &target) }
+            let (target, ready) = (target.clone(), ready.clone());
+            async move { start_apply(&ready, &target) }
         });
         cx.spawn(async move |this, cx| {
             let started = started.await;
             this.update(cx, |this, cx| {
                 match started {
                     Ok(pid) => {
-                        log::info!("update to {}: sm update apply runs as pid {pid}", available.version());
+                        log::info!("update to {}: sm update apply runs as pid {pid}", ready.version());
                         this.updates.stage = Stage::Applying;
                         if target.quit {
                             let window = this.window;
@@ -359,8 +464,8 @@ impl FleetView {
                         }
                     }
                     Err(why) => {
-                        log::warn!("update to {}: {why}", available.version());
-                        this.updates.stage = Stage::Failed(format!("The update to {} failed: {why}", available.version()));
+                        log::warn!("update to {}: {why}", ready.version());
+                        this.updates.stage = Stage::Failed(format!("The update to {} failed: {why}", ready.version()));
                     }
                 }
                 cx.notify();
@@ -372,6 +477,9 @@ impl FleetView {
 
     pub fn dismiss_update(&mut self, cx: &mut Context<Self>) {
         let Some(version) = self.updates.offered().map(|a| a.version().to_string()) else { return };
+        if matches!(self.updates.stage, Stage::Preparing { .. }) {
+            self.updates.cancel.store(true, Ordering::Relaxed);
+        }
         self.updates.dismissed = Version::parse(&version).ok();
         cx.notify();
         let Some(home) = self.home.clone() else { return };
@@ -387,17 +495,14 @@ impl FleetView {
     }
 }
 
-fn start_apply(dir: &Path, release: &Path, target: &Target) -> Result<u32, String> {
-    let helper = dir.join(exe_name("sm-update"));
-    let sm = supraman_core::hook_exe();
-    std::fs::copy(release.join(&sm), &helper).map_err(|e| format!("cannot copy the new {sm} to {}: {e}", helper.display()))?;
-    let mut cmd = supraman_core::process::command(&helper);
+fn start_apply(ready: &Ready, target: &Target) -> Result<u32, String> {
+    let mut cmd = supraman_core::process::command(&ready.helper);
     cmd.args(["update", "apply", "--from"])
-        .arg(release)
+        .arg(&ready.release)
         .arg("--to")
         .arg(&target.install)
         .arg("--log")
-        .arg(dir.join(updates::APPLY_LOG))
+        .arg(ready.dir.join(updates::APPLY_LOG))
         .arg("--restart")
         .arg(target.install.join(exe_name("supraman")));
     if let Some(pid) = target.wait_pid {
@@ -406,11 +511,13 @@ fn start_apply(dir: &Path, release: &Path, target: &Target) -> Result<u32, Strin
     for arg in &target.restart_args {
         cmd.arg("--restart-arg").arg(arg);
     }
-    supraman_core::process::spawn_detached(&mut cmd).map_err(|e| format!("cannot start {}: {e}", helper.display()))
+    supraman_core::process::spawn_detached(&mut cmd).map_err(|e| format!("cannot start {}: {e}", ready.helper.display()))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use supraman_core::update::Manifest;
 
     use super::*;
@@ -455,6 +562,7 @@ mod tests {
             target: Target { install: PathBuf::new(), wait_pid: None, quit: false, restart_args: Vec::new() },
             stage: Stage::Idle,
             cancel: Arc::default(),
+            job: Default::default(),
         }
     }
 
@@ -528,5 +636,110 @@ mod tests {
         let mut u = updates("0.1.0", None);
         u.stored(None, Version::parse("0.2.0").ok());
         assert_eq!(u.dismissed, Version::parse("0.2.0").ok());
+    }
+
+    const NEXT: &str = "99.0.0";
+
+    fn of(h: &mut Holder) -> &mut Updates {
+        &mut h.0
+    }
+
+    fn release_zip(version: &str) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, bytes) in [("Supraman/VERSION", format!("version {version}\n").into_bytes()), ("Supraman/sm.exe", vec![7u8; 4096])] {
+            w.start_file(name, options).unwrap();
+            w.write_all(&bytes).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    /// Release [`NEXT`] on a fake, and an `Updates` over `home` checking it as 0.1.0 into `install`.
+    fn started(home: &Path, install: &Path, cx: &mut gpui::TestAppContext) -> (supraman_workman::fake::FakeWorkman, gpui::Entity<Holder>) {
+        let key = supraman_core::update::SigningKey::from_bytes(&[3; 32]);
+        let fake = supraman_workman::fake::FakeWorkman::start(Vec::new());
+        fake.serve_release(NEXT, &release_zip(NEXT), &key);
+        let at = home.to_path_buf();
+        let holder = cx.new(|cx| Holder(Updates::start(Some(at), of, cx)));
+        let (api, install) = (fake.base().to_string(), install.to_path_buf());
+        holder.update(cx, |h, _| {
+            *h.0.source.lock().unwrap() = Source { api, repo: updates::REPO.into(), keys: Ok(vec![key.verifying_key()]), running: Version::new(0, 1, 0) };
+            h.0.target.install = install;
+        });
+        (fake, holder)
+    }
+
+    fn installed() -> tempfile::TempDir {
+        let install = tempfile::tempdir().unwrap();
+        std::fs::write(install.path().join(install::VERSION), "version 0.1.0\n").unwrap();
+        install
+    }
+
+    fn zips(fake: &supraman_workman::fake::FakeWorkman) -> usize {
+        fake.seen().iter().filter(|s| s.target == supraman_workman::fake::RELEASE_ZIP).count()
+    }
+
+    #[gpui::test]
+    fn a_release_found_is_ready_without_a_click_and_update_requests_nothing(cx: &mut gpui::TestAppContext) {
+        let (home, install) = (tempfile::tempdir().unwrap(), installed());
+        let (fake, holder) = started(home.path(), install.path(), cx);
+        cx.run_until_parked();
+        let stage = holder.read_with(cx, |h, _| h.0.stage.clone());
+        let Stage::Ready(ready) = stage else { panic!("{stage:?}") };
+        assert_eq!(ready.version(), NEXT);
+        assert!(ready.dir.join(updates::READY_FILE).is_file());
+        holder.read_with(cx, |h, _| {
+            assert_eq!(h.0.status_line(true), format!("Update ready: Supraman {NEXT}"));
+            assert_eq!(h.0.headline(NEXT), format!("Update ready: Supraman {NEXT}"));
+            assert_eq!(h.0.stage_line(), None);
+        });
+        assert_eq!(zips(&fake), 1);
+
+        holder.update(cx, |h, _| h.0.check_now());
+        cx.run_until_parked();
+        assert_eq!(zips(&fake), 1, "a second check of the ready release downloads nothing");
+
+        let before = fake.seen().len();
+        let home_at = home.path().to_path_buf();
+        let job = holder.update(cx, |h, cx| {
+            let available = h.0.offered().cloned().unwrap();
+            Updates::prepare(of, h, home_at, available, false, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(job.now_or_never(), Some(Some(Ok(ready))), "Update takes the ready release as it is");
+        assert_eq!(fake.seen().len(), before, "Update on a ready release sends no request");
+    }
+
+    #[gpui::test]
+    fn nothing_is_prepared_unasked_in_a_build_without_version(cx: &mut gpui::TestAppContext) {
+        let (home, dev) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (fake, holder) = started(home.path(), dev.path(), cx);
+        cx.run_until_parked();
+        assert_eq!(holder.read_with(cx, |h, _| (h.0.stage.clone(), h.0.offered().map(|a| a.version().to_string()))), (Stage::Idle, Some(NEXT.into())));
+        assert_eq!(zips(&fake), 0);
+        assert!(!updates::version_dir(home.path(), NEXT).exists());
+    }
+
+    #[gpui::test]
+    fn one_prepare_runs_at_a_time_and_update_joins_it(cx: &mut gpui::TestAppContext) {
+        let (home, install) = (tempfile::tempdir().unwrap(), installed());
+        supraman_core::Settings::update(home.path(), |s| s.updates.download = false).unwrap();
+        let (fake, holder) = started(home.path(), install.path(), cx);
+        cx.run_until_parked();
+        assert_eq!((holder.read_with(cx, |h, _| h.0.stage.clone()), zips(&fake)), (Stage::Idle, 0), "download off waits for Update");
+
+        let at = home.path().to_path_buf();
+        let (first, second) = holder.update(cx, |h, cx| {
+            let available = h.0.offered().cloned().unwrap();
+            let first = Updates::prepare(of, h, at.clone(), available.clone(), false, cx);
+            Updates::prepare_unasked(of, h, at.clone(), cx);
+            (first, Updates::prepare(of, h, at, available, false, cx))
+        });
+        assert!(first.ptr_eq(&second), "Update joins the running prepare");
+        cx.run_until_parked();
+        assert_eq!(zips(&fake), 1);
+        assert!(matches!(first.now_or_never(), Some(Some(Ok(_)))));
+        assert!(holder.read_with(cx, |h, _| h.0.job.is_none()));
     }
 }

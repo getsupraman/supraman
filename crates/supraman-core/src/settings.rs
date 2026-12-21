@@ -535,6 +535,14 @@ check = false
         assert!(!s.updates.check && notices.is_empty(), "{notices:?}");
     }
 
+    #[test]
+    fn a_newer_release_is_downloaded_unless_turned_off() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(Settings::default().updates.download);
+        let (s, notices) = load_text(home.path(), "[updates]\ndownload = false\n");
+        assert!(s.updates.check && !s.updates.download && notices.is_empty(), "{notices:?}");
+    }
+
     /// A home's `settings.toml` loads with no notice and saves the same tables back.
     #[test]
     fn a_tables_file_as_written_today_loads_and_saves_unchanged() {

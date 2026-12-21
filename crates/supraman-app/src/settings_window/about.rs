@@ -20,7 +20,7 @@ impl SettingsView {
         let (cli, warning, refresh) = self.cli_and_refresh(cx);
         let value = |id: &'static str, text: String| div().id(id).text_sm().child(SharedString::from(text)).into_any_element();
         let home = self.home.as_ref().map_or("not set".to_string(), |h| h.display().to_string());
-        let [check, last_check] = self.render_update_rows(cx);
+        let [check, download, last_check] = self.render_update_rows(cx);
         vec![
             div()
                 .id("about-mark")
@@ -35,6 +35,7 @@ impl SettingsView {
                 .into_any_element(),
             row("Supraman", "This build.", value("about-supraman", env!("CARGO_PKG_VERSION").to_string()), None, cx),
             check,
+            download,
             last_check,
             row(
                 "claude CLI",
@@ -88,9 +89,12 @@ impl SettingsView {
         }
     }
 
-    fn render_update_rows(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
+    fn render_update_rows(&self, cx: &mut Context<Self>) -> [AnyElement; 3] {
         let on = self.settings.updates.check;
         let check_toggle = self.control("settings-updates-check", if on { "On" } else { "Off" }, move |this, _, cx| this.set_update_check(!on, cx), cx);
+        let download = self.settings.updates.download;
+        let download_toggle =
+            self.control("settings-updates-download", if download { "On" } else { "Off" }, move |this, _, cx| this.set_update_download(!download, cx), cx);
         let last_check = div()
             .flex()
             .items_center()
@@ -109,6 +113,13 @@ impl SettingsView {
                 None,
                 cx,
             ),
+            row(
+                "Download updates",
+                "A newer release is downloaded, checked against its signed manifest and unpacked as soon as it is found, so Update only installs it. Off downloads on Update.",
+                download_toggle.into_any_element(),
+                None,
+                cx,
+            ),
             row("Last check", "What the last update check found.", last_check.into_any_element(), None, cx),
         ]
     }
@@ -123,6 +134,10 @@ impl SettingsView {
             },
             cx,
         );
+    }
+
+    pub fn set_update_download(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.change_then(move |s| s.updates.download = on, |_, _| {}, cx);
     }
 
     pub fn updates_line(&self, cx: &App) -> String {
