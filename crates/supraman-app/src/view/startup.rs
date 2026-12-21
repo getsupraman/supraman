@@ -102,6 +102,8 @@ impl FleetView {
         if let Some(width) = self.sidebar.left_saves.read(cx).loaded(loaded.window.left_width) {
             self.sidebar.left_width = width;
         }
+        let collapsed = &mut self.sidebar.collapsed;
+        self.sidebar.panels.update(cx, |panels, _| panels.restore(&loaded.window, collapsed));
         self.term_look.term_font_size = px(loaded.terminal.font_size() as f32);
         self.term_look.term_font_family = SharedString::from(loaded.terminal.font_family(&self.term_look.installed_fonts));
         self.term_look.term_ligatures = loaded.terminal.ligatures();

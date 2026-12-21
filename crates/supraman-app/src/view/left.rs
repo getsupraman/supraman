@@ -5,7 +5,7 @@ use std::{
 };
 
 use supraman_claude::{Health, now_ms};
-use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, SharedString, Stateful, div, prelude::*, px, relative, rems};
+use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, SharedString, Stateful, div, prelude::*, px, rems};
 use supraman_ui::tokens;
 use supraman_ui::surfaces::banner;
 use supraman_ui::controls::button;
@@ -17,7 +17,7 @@ use theme::ActiveTheme as _;
 use supraman_ui::icon::Icon;
 use supraman_ui::marks;
 use supraman_ui::controls::tooltip::Tooltip;
-use super::{Cli, FleetView, MenuTarget, TabKind, INBOX_MAX_SHARE};
+use super::{Cli, FleetView, MenuTarget, TabKind};
 use supraman_ui::clipped::clipped;
 use crate::settings_window::page;
 use crate::updates::Stage;
@@ -34,6 +34,7 @@ pub(super) mod unlisted;
 pub(super) mod other_schedules;
 pub(super) mod schedule_rows;
 mod open_tabs;
+pub(super) mod panels;
 mod work_cards;
 
 const REVEAL_WITHIN: Duration = Duration::from_secs(60);
@@ -66,7 +67,6 @@ pub(super) enum LeftRow {
     DropEnd,
 }
 
-const TREE_MIN_SHARE: f32 = 0.3;
 /// The Inbox shrinks only once the notices are squeezed to nothing.
 const NOTICES_SHRINK: f32 = 1000.;
 pub const HOLD_STILL: Duration = Duration::from_secs(2);
@@ -95,8 +95,6 @@ impl Hold {
 fn work_key(row: &crate::work_view::cards::Row) -> String {
     format!("work:{}/{}", row.project, row.row.key)
 }
-
-const SEAM_GAP: f32 = 6.;
 
 pub(crate) use supraman_ui::themes::{DIMMED, QUIET};
 
@@ -232,6 +230,7 @@ impl FleetView {
         } else {
             self.sidebar.collapsed = fold::expanded();
         }
+        self.save_left_panels(cx);
         cx.notify();
     }
 
@@ -244,7 +243,7 @@ impl FleetView {
 
         let notices = self.left_notices(&tree, cx);
 
-        let body = self.left_body(&tree, cx);
+        let panels = self.render_panels(&tree, cx);
 
         let toast = self.toast.render(&self.hits, "toast", cx);
 
@@ -265,7 +264,6 @@ impl FleetView {
             }))
             .child(header)
             .children(self.render_loading(cx))
-            .children(self.render_inbox(cx))
             .when(!notices.is_empty(), |d| {
                 d.child(
                     supraman_ui::scroll::area("notices")
@@ -275,15 +273,12 @@ impl FleetView {
                         .flex_col()
                         .flex_shrink(NOTICES_SHRINK)
                         .min_h_0()
-                        .mb(px(SEAM_GAP))
                         .border_b(tokens::stroke::HAIRLINE)
                         .border_color(seam_color(cx))
                         .children(notices),
                 )
             })
-            .child(self.render_search_box(cx))
-            .children(self.render_open_tabs(cx))
-            .child(body)
+            .child(panels)
             .children(toast)
             .track_focus(&self.sidebar.focus)
             .key_context(group_field::KEY_CONTEXT)
@@ -344,7 +339,7 @@ impl FleetView {
                 this.sidebar.keys_held = this.sidebar.focus.contains_focused(window, cx);
                 div().w_full().child(this.render_left_row(ix, cx)).into_any_element()
             })).size_full().pb_4();
-            let area = div().id("fleet").relative().child(hit_target(&self.hits, "tree-area".into())).flex().flex_col().flex_1().min_h(relative(TREE_MIN_SHARE)).child(list).child(self.sidebar.left_list.scrollbar("fleet-bar"));
+            let area = div().id("fleet").relative().child(hit_target(&self.hits, "tree-area".into())).flex().flex_col().flex_1().min_h_0().child(list).child(self.sidebar.left_list.scrollbar("fleet-bar"));
             self.tree_room(area, cx).into_any_element()
         } else {
             let body = supraman_ui::scroll::area("search-results")
@@ -353,7 +348,7 @@ impl FleetView {
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_h(relative(TREE_MIN_SHARE))
+                .min_h_0()
                 .pb_4();
             self.render_results(body, &query, cx).into_any_element()
         }
@@ -532,48 +527,6 @@ impl FleetView {
                 .child(SharedString::from(format!("Loading sessions… {}", pending.join(", "))))
                 .into_any_element(),
         )
-    }
-
-    fn render_inbox(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let all_work = self.work_inbox.read(cx).rows();
-        let total = all_work.len();
-        let work_rows: Vec<_> = all_work.into_iter().filter(|r| self.shown_now(&work_key(r))).collect();
-        let scheduled = self.render_schedule_inbox(cx);
-        if work_rows.is_empty() && scheduled.is_empty() {
-            return None;
-        }
-        let waiting = total - work_rows.len();
-        let total = total + scheduled.len();
-        let colors = cx.theme().colors().clone();
-        let (scroll, flashing) = { let w = self.work_inbox.read(cx); (w.scroll.clone(), w.flashing()) };
-        let mut inbox = supraman_ui::scroll::area("inbox")
-            .track(&scroll)
-            .relative()
-            .when(flashing, |d| d.bg(colors.element_selected))
-            .child(hit_target(&self.hits, if flashing { "inbox-area=flash".into() } else { "inbox-area".into() }))
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .max_h(relative(INBOX_MAX_SHARE))
-            .gap_1()
-            .px_3()
-            .py_2()
-            .mb(px(SEAM_GAP))
-            .border_b(tokens::stroke::HAIRLINE)
-            .border_color(seam_color(cx))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(colors.text_muted)
-                    .child(SharedString::from(match waiting {
-                        0 => format!("INBOX · {total}"),
-                        n => format!("INBOX · {total} · {n} new, shown when the pointer leaves"),
-                    })),
-            );
-        let (work_needs, housekeeping) = self.render_work_cards(&work_rows, cx);
-        inbox = inbox.children(work_needs).children(scheduled).children(housekeeping);
-        Some(inbox.into_any_element())
     }
 
     fn render_workman_notice(&self, problem: String, cx: &mut Context<Self>) -> AnyElement {

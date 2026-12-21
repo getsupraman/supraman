@@ -186,11 +186,18 @@ pub struct WindowSettings {
     /// Read through [`WindowSettings::tab_keys`].
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub tab_keys: Option<TabKeys>,
+    /// The sidebar's Inbox, Open Tabs and Folders panels' heights in that order, as their borders were last dragged;
+    /// zero is an even share.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub left_panels: Option<Vec<u32>>,
+    /// The sidebar's folded panels by name: `inbox`, `open_tabs`, `folders`.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub left_folded: Option<Vec<String>>,
 }
 
 impl Section for WindowSettings {
     const KEY: &'static str = "window";
-    const FIELDS: &'static [&'static str] = &["left_width", "tab_keys"];
+    const FIELDS: &'static [&'static str] = &["left_width", "tab_keys", "left_panels", "left_folded"];
 }
 
 /// Whether Ctrl+T, Ctrl+W and Ctrl+Shift+PgUp/PgDn act on tabs while a terminal tab is active.
@@ -450,7 +457,12 @@ mod tests {
                 shell: Some(ShellSetting::Custom(r"C:\Program Files\Git\bin\bash.exe".into())),
                 shell_args: vec!["--login".into()],
             },
-            window: WindowSettings { left_width: Some(512), tab_keys: Some(TabKeys::Everywhere) },
+            window: WindowSettings {
+                left_width: Some(512),
+                tab_keys: Some(TabKeys::Everywhere),
+                left_panels: Some(vec![120, 0, 400]),
+                left_folded: Some(vec!["open_tabs".into()]),
+            },
             updates: UpdateSettings { check: false },
             other: Table::new(),
         }

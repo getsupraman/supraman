@@ -7,6 +7,7 @@ use gpui::{App, AppContext as _, Entity, Pixels};
 use supraman_ui::list::keyed_list::KeyedList;
 
 use super::left::{self, LeftRow, PendingReveal};
+use super::left::panels::LeftPanels;
 use super::left_width::LeftWidth;
 use super::DEFAULT_LEFT_WIDTH;
 use crate::fleet::Tree;
@@ -15,6 +16,7 @@ use crate::fleet::Tree;
 pub struct Sidebar {
     pub left_width: Pixels,
     pub(super) left_saves: Entity<LeftWidth>,
+    pub(super) panels: Entity<LeftPanels>,
     pub(super) left_hold: Option<left::Hold>,
     pub(super) left_hold_timer: Option<gpui::Task<()>>,
     pub left_holds: u64,
@@ -47,6 +49,7 @@ impl Sidebar {
         Self {
             left_width: DEFAULT_LEFT_WIDTH,
             left_saves: cx.new(|_| LeftWidth::default()),
+            panels: cx.new(|_| LeftPanels::default()),
             left_hold: None,
             left_hold_timer: None,
             left_holds: 0,

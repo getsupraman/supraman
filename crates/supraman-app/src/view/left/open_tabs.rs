@@ -1,29 +1,23 @@
-//! Open Tabs: pinned above the tree, every tab in strip order with its dock's other panels one level in, a session
+//! Open Tabs: a panel above the tree, every tab in strip order with its dock's other panels one level in, a session
 //! tab in its session's state.
 
-use gpui::{AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, SharedString, div, prelude::*, px, rems};
+use gpui::{AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, SharedString, div, prelude::*, px, rems};
 use supraman_ui::clipped::clipped;
-use supraman_ui::controls::badge;
 use supraman_ui::controls::button::RowKeys;
 use supraman_ui::hit::hit_target;
 use supraman_ui::icon::Icon;
 use supraman_ui::list;
 use supraman_ui::patterns::session;
-use supraman_ui::tokens;
 use theme::ActiveTheme as _;
 
 use super::keys::{self, SessionLook, Tints};
-use super::{SEAM_GAP, SESSION_LINE, TOP_ROW, disclosure, grid, icon_slot, seam_color, secondary, top_text};
+use super::{SESSION_LINE, grid, icon_slot, secondary};
 use crate::fleet::{self, SessionRow};
 use crate::saved_tabs::SavedTab;
 use crate::view::{FleetView, Tab, TabKind};
 
 /// Open Tabs' key in the sidebar's `collapsed` set.
 pub(in crate::view) const KEY: &str = "open-tabs";
-const TITLE: &str = "Open Tabs";
-/// About this many one-line rows show before the section scrolls.
-const OPEN_TABS_MAX_ROWS: f32 = 8.;
-const MAX_HEIGHT: Pixels = px(OPEN_TABS_MAX_ROWS * SESSION_LINE);
 
 /// One row of Open Tabs: a strip tab (level 0) or another panel of its dock (level 1).
 #[derive(Clone)]
@@ -68,53 +62,10 @@ impl FleetView {
         saved.session().map(|s| s.session_id)
     }
 
-    /// The section while a tab is open: its header, then its rows in a scroll of their own unless folded.
-    pub(super) fn render_open_tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let rows = self.open_tab_rows(cx);
-        if rows.is_empty() {
-            return None;
-        }
-        let open = !self.sidebar.collapsed.contains(KEY);
-        let count = self.header_ids().len();
-        let body = open.then(|| {
-            supraman_ui::scroll::area("open-tabs")
-                .relative()
-                .flex()
-                .flex_col()
-                .max_h(MAX_HEIGHT)
-                .child(hit_target(&self.hits, "open-tabs-area".into()))
-                .children(rows.iter().map(|row| self.render_open_tab(row, cx)))
-        });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .mb(px(SEAM_GAP))
-                .border_b(tokens::stroke::HAIRLINE)
-                .border_color(seam_color(cx))
-                .child(self.render_open_tabs_row(open, count, cx))
-                .children(body)
-                .into_any_element(),
-        )
-    }
-
-    fn render_open_tabs_row(&self, open: bool, count: usize, cx: &mut Context<Self>) -> AnyElement {
-        let keys = RowKeys { id: KEY.into(), group: KEY.into(), hit: format!("{KEY}-row").into() };
-        self.sidebar_row(keys, None, cx)
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(grid::gap())
-            .h(px(TOP_ROW))
-            .pl(grid::indent(0))
-            .pr_2()
-            .map(top_text)
-            .child(disclosure(Some(open), secondary(cx)))
-            .child(div().flex_none().whitespace_nowrap().font_weight(gpui::FontWeight::BOLD).child(SharedString::from(TITLE)))
-            .child(badge::count(count, cx))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle(KEY.to_string(), cx)))
-            .into_any_element()
+    /// Its rows in a scroll of their own, their content's height recorded by `probe`.
+    pub(super) fn render_open_tabs(&self, rows: &[OpenRow], probe: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
+        let content = div().relative().flex().flex_col().flex_none().child(probe).children(rows.iter().map(|row| self.render_open_tab(row, cx)));
+        supraman_ui::scroll::area("open-tabs").relative().size_full().flex().flex_col().child(hit_target(&self.hits, "open-tabs-area".into())).child(content).into_any_element()
     }
 
     fn render_open_tab(&self, row: &OpenRow, cx: &mut Context<Self>) -> AnyElement {

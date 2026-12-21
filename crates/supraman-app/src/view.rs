@@ -135,7 +135,6 @@ const MIN_RIGHT_WIDTH: Pixels = px(320.);
 /// The daemon may respawn a background session by itself (~12 s after a death mid-turn); a second resume would run a second process.
 const RESUME_GRACE_MS: i64 = 30_000;
 
-const INBOX_MAX_SHARE: f32 = 0.25;
 
 pub enum Cli {
     Checking,
@@ -963,6 +962,7 @@ impl FleetView {
     }
 
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_folders(cx);
         self.search.update(cx, |s, cx| s.focus_all(window, cx));
     }
 
