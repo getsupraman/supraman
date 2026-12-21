@@ -64,4 +64,9 @@ fn a_folder_rows_name_shows_its_full_path_and_copy_full_path_puts_it_on_the_clip
 
     let group = menu_keys(&view, "group-row-demo", cx);
     assert!(!group.is_empty() && !group.iter().any(|k| k == "copy-path"), "a group's menu has no Copy full path: {group:?}");
+    cx.simulate_keystrokes("escape");
+
+    view.update(cx, |v, cx| v.search.update(cx, |s, cx| s.set_text("beta", cx)));
+    draw(&view, cx);
+    assert_eq!(tooltip_at(&view, "tree-label-result-repo-demo/beta", cx).as_deref(), Some(BETA), "a search result's folder name");
 }

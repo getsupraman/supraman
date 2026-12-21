@@ -10,7 +10,7 @@ use supraman_ui::text::input::{self, InputEvent, TextInput};
 
 use supraman_ui::icon::Icon;
 use supraman_ui::scroll::ScrollArea;
-use super::left::{disclosure, fold, grid, icon_slot, quiet, secondary, tree_label};
+use super::left::{disclosure, fold, grid, icon_slot, path_tooltip, quiet, secondary, tree_label};
 use super::{FleetView, hit_target};
 use crate::fleet::{Open, Tree, TreeInputs};
 use crate::search::{self, EntryHit, FolderHit, SessionHit};
@@ -249,7 +249,7 @@ impl FleetView {
             .when(r.sessions.is_empty(), |d| d.text_color(quiet(cx)))
             .child(disclosure(None, secondary(cx)))
             .child(icon_slot(&self.hits, &key, icon.map(|i| i.slotted(grid::ICON, secondary(cx)).into_any_element())))
-            .child(tree_label(&self.hits, &key, highlighted(format!("result-repo-name-{}", r.key), r.name.clone(), &r.name_marks, cx).flex_1()))
+            .child(tree_label(&self.hits, &key, highlighted(format!("result-repo-name-{}", r.key), r.name.clone(), &r.name_marks, cx).flex_1().when_some(r.path.as_deref(), |d, path| d.tooltip(path_tooltip(path)))))
             .child(count(r.sessions.len(), cx))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.reveal(group.as_deref(), Some(&folder), cx)))
     }

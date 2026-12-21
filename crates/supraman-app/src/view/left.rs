@@ -179,7 +179,12 @@ pub(super) fn tree_label<E: Styled + ParentElement>(hits: &HitTargets, key: &str
 /// A folder row's name, its full path as its tooltip.
 pub(super) fn folder_label(hits: &HitTargets, tree_key: &str, folder: &FolderNode) -> Stateful<Div> {
     let name = div().id(SharedString::from(format!("folder-name-{tree_key}"))).flex_none().whitespace_nowrap();
-    tree_label(hits, tree_key, name.tooltip(Tooltip::text(folder.path.display().to_string())).child(SharedString::from(folder.name.clone())))
+    tree_label(hits, tree_key, name.tooltip(path_tooltip(&folder.path)).child(SharedString::from(folder.name.clone())))
+}
+
+/// A folder's full path as its name's tooltip, in the tree and in the search results.
+pub(super) fn path_tooltip(path: &std::path::Path) -> impl Fn(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView + 'static {
+    Tooltip::text(path.display().to_string())
 }
 
 fn glyph_button(hits: &HitTargets, key: String, icon: Icon, tip: impl Into<SharedString>, cx: &gpui::App) -> button::Button {

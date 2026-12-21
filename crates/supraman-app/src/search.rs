@@ -21,6 +21,8 @@ pub struct FolderHit {
     /// The folder's [`crate::fleet::FolderNode::key`].
     pub key: String,
     pub name: String,
+    /// `None` on Other sessions' and Other schedules' rows, which are no folder.
+    pub path: Option<std::path::PathBuf>,
     pub kind: supraman_core::FolderKind,
     pub name_marks: Vec<Range<usize>>,
     pub sessions: Vec<SessionHit>,
@@ -94,7 +96,7 @@ pub fn search(tree: &Tree, query: &str) -> Results {
                 .iter()
                 .filter_map(|r| {
                     let name_marks = if w.apart() { Vec::new() } else { find_all(&r.name, needle) };
-                    let folder = FolderHit { key: r.key.clone(), name: r.name.clone(), kind: r.kind, name_marks, sessions: hits(&r.sessions) };
+                    let folder = FolderHit { key: r.key.clone(), name: r.name.clone(), path: (!w.apart()).then(|| r.path.clone()), kind: r.kind, name_marks, sessions: hits(&r.sessions) };
                     (!folder.name_marks.is_empty() || !folder.sessions.is_empty()).then_some(folder)
                 })
                 .collect();
