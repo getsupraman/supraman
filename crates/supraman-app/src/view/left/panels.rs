@@ -18,10 +18,12 @@ use crate::view::FleetView;
 
 /// The stack's element id; its borders paint under `left-panels-divider-<n>`.
 const STACK: &str = "left-panels";
-/// An open panel's least height, its header included, unless its content is shorter.
-const PANEL_MIN: Pixels = px(TOP_ROW + 2. * super::SESSION_LINE);
-/// The Folders panel's least height: its header, the search box and a few rows.
-pub(super) const FOLDERS_MIN: Pixels = px(TOP_ROW * 6.);
+/// A panel's header, a top-level row's height.
+const HEADER: Pixels = px(TOP_ROW);
+/// An open panel's least height in headers, its own included, unless its content is shorter.
+const PANEL_MIN: f32 = 3.;
+/// The Folders panel's least height in headers: its own, the search box and a few rows.
+pub(super) const FOLDERS_MIN: f32 = 6.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::view) enum Panel {
@@ -104,7 +106,7 @@ impl LeftPanels {
 
     /// A capped panel's whole height: its header and the content it last painted, `None` until painted.
     fn fit(&self, panel: Panel) -> Option<Pixels> {
-        self.content[panel.at()].get().map(|content| px(TOP_ROW) + supraman_ui::tokens::stroke::HAIRLINE + content)
+        self.content[panel.at()].get().map(|content| HEADER + supraman_ui::tokens::stroke::HAIRLINE + content)
     }
 
     /// Records the painted height of `panel`'s content, re-rendering `view` when it changed.
@@ -131,7 +133,7 @@ impl FleetView {
         let stack_state = panels.stack.clone();
         let order: Vec<Panel> = shown.iter().map(|s| s.panel).collect();
         let panes = shown.into_iter().map(|s| (Pane { header: s.header, body: s.body, height: heights[s.panel.at()] }, s.fit)).collect();
-        let stack = Stack { id: STACK.into(), min: PANEL_MIN };
+        let stack = Stack { id: STACK.into(), min: HEADER * PANEL_MIN };
         stack
             .render_fitted(&stack_state, panes, &self.hits, move |this: &mut Self, heights, cx| this.resize_panels(&order, &heights, cx), |this: &mut Self, cx| this.save_left_panels(cx), cx)
             .flex_1()
@@ -196,7 +198,7 @@ impl FleetView {
             .open(open)
             .look(HeaderLook::Title)
             .count(count)
-            .height(px(TOP_ROW))
+            .height(HEADER)
             .on_toggle(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_panel(panel, cx)))
     }
 
@@ -262,7 +264,7 @@ impl FleetView {
             .on_menu(cx.listener(|this, e: &MouseDownEvent, _, cx| this.show_add_menu(e.position, cx)))
             .into_any_element();
         let body = open.then(|| div().flex().flex_col().size_full().min_h_0().child(self.render_search_box(cx)).child(self.left_body(tree, cx)).into_any_element());
-        Shown { panel: Panel::Folders, header, body, fit: Fit { min: Some(FOLDERS_MIN), fit: None } }
+        Shown { panel: Panel::Folders, header, body, fit: Fit { min: Some(HEADER * FOLDERS_MIN), fit: None } }
     }
 }
 

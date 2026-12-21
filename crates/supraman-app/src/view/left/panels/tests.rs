@@ -144,6 +144,7 @@ fn the_tree_holds_its_least_height(cx: &mut TestAppContext) {
     let (view, cx) = window(cx);
     tabs(&view, 40, cx);
     drag(&view, "left-panels-divider-1", 4000., cx);
-    let tree = bounds(&view, "tree-area", cx).size.height + bounds(&view, "search-box", cx).size.height + px(super::TOP_ROW);
-    assert!(tree >= super::FOLDERS_MIN - px(2.), "Folders held at {:?}: {tree:?}", super::FOLDERS_MIN);
+    let least = super::HEADER * super::FOLDERS_MIN;
+    let tree = bounds(&view, "tree-area", cx).size.height + bounds(&view, "search-box", cx).size.height + super::HEADER;
+    assert!(tree >= least - px(2.), "Folders held at {least:?}: {tree:?}");
 }
