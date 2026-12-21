@@ -229,17 +229,20 @@ pub struct UpdateSettings {
     /// At start and daily; off sends no request at all.
     #[serde(skip_serializing_if = "is_true")]
     pub check: bool,
+    /// A newer release found is downloaded, verified and unpacked unasked; off waits for Update.
+    #[serde(skip_serializing_if = "is_true")]
+    pub download: bool,
 }
 
 impl Default for UpdateSettings {
     fn default() -> Self {
-        Self { check: true }
+        Self { check: true, download: true }
     }
 }
 
 impl Section for UpdateSettings {
     const KEY: &'static str = "updates";
-    const FIELDS: &'static [&'static str] = &["check"];
+    const FIELDS: &'static [&'static str] = &["check", "download"];
 }
 
 /// `<SUPRAMAN_HOME>/settings.toml`, one table per [`Section`]; re-read by every poll.
@@ -463,7 +466,7 @@ mod tests {
                 left_panels: Some(vec![120, 0, 400]),
                 left_folded: Some(vec!["open_tabs".into()]),
             },
-            updates: UpdateSettings { check: false },
+            updates: UpdateSettings { check: false, download: false },
             other: Table::new(),
         }
     }

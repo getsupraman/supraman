@@ -1,5 +1,6 @@
 //! Whether a newer signed release is published, verified per docs/RELEASE.md "Signing", kept in `<home>/updates/`.
 
+use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,8 @@ pub const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const DIR: &str = "updates";
 const STATE_FILE: &str = "state.json";
 const DISMISSED_FILE: &str = "dismissed";
+/// The marker [`prepare`] writes last in `<home>/updates/<version>/`.
+pub const READY_FILE: &str = "ready.json";
 const TIMEOUT: Duration = Duration::from_secs(20);
 const REDIRECTS: u32 = 5;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -85,11 +88,26 @@ enum Release {
     Refused { reason: String },
 }
 
+/// A release's manifest and its signature as published.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signed {
+    pub manifest: String,
+    pub sig: String,
+}
+
+impl Signed {
+    fn verified(&self, keys: &[VerifyingKey]) -> Result<Manifest, String> {
+        verify(self.manifest.as_bytes(), self.sig.as_bytes(), keys).map_err(|e| e.to_string())
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct State {
     etag: Option<String>,
     release: Option<Release>,
     last: Option<Checked>,
+    /// The verified release's manifest and signature, for [`prepare`]'s marker.
+    signed: Option<Signed>,
 }
 
 fn dir(home: &Path) -> PathBuf {
@@ -180,7 +198,12 @@ fn latest<'s>(state: &'s mut State, source: &Source, keys: &[VerifyingKey]) -> R
         .get(&url)
         .header("User-Agent", format!("Supraman/{}", source.running))
         .header("Accept", "application/vnd.github+json");
-    if let (Some(etag), Some(_)) = (&state.etag, &state.release) {
+    let kept = match &state.release {
+        Some(Release::Verified(_)) => state.signed.is_some(),
+        Some(Release::Refused { .. }) => true,
+        None => false,
+    };
+    if let (Some(etag), true) = (&state.etag, kept) {
         req = req.header("If-None-Match", etag);
     }
     let reply = read(req.call()).map_err(|e| format!("cannot reach {url}: {e}"))?;
@@ -188,8 +211,9 @@ fn latest<'s>(state: &'s mut State, source: &Source, keys: &[VerifyingKey]) -> R
         304 => state.release.as_ref().ok_or_else(|| "an unchanged answer to a check that kept nothing".to_string()),
         200 => {
             let etag = reply.headers.get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
-            let release = verified(&agent, &reply.body, source, keys)?;
+            let (release, signed) = verified(&agent, &reply.body, source, keys)?;
             state.etag = etag;
+            state.signed = signed;
             Ok(state.release.insert(release))
         }
         404 => Err("no release is published yet".into()),
@@ -221,8 +245,8 @@ fn web(url: &str) -> bool {
 }
 
 /// `Err` is a download that failed; a release that cannot be trusted is `Refused`.
-fn verified(agent: &ureq::Agent, body: &str, source: &Source, keys: &[VerifyingKey]) -> Result<Release, String> {
-    let refused = |reason: String| Ok(Release::Refused { reason });
+fn verified(agent: &ureq::Agent, body: &str, source: &Source, keys: &[VerifyingKey]) -> Result<(Release, Option<Signed>), String> {
+    let refused = |reason: String| Ok((Release::Refused { reason }, None));
     let gh: GhRelease = match serde_json::from_str(body) {
         Ok(gh) => gh,
         Err(e) => return refused(format!("the latest release is not a release: {e}")),
@@ -261,7 +285,8 @@ fn verified(agent: &ureq::Agent, body: &str, source: &Source, keys: &[VerifyingK
     }
     let notes_url = manifest.notes_url.clone().filter(|u| web(u)).unwrap_or_else(|| gh.html_url.clone());
     let zip_url = asset(&manifest.zip).map(str::to_string);
-    Ok(Release::Verified(Available { manifest, page_url: gh.html_url, notes_url, zip_url }))
+    let signed = Signed { manifest: manifest_bytes, sig: sig_bytes };
+    Ok((Release::Verified(Available { manifest, page_url: gh.html_url, notes_url, zip_url }), Some(signed)))
 }
 
 /// `<home>/updates/<version>/`: the download, the unpacked release, the helper and its log.
@@ -362,11 +387,152 @@ fn fetch(url: &str, zip: &Path, size: u64, running: &Version, cancel: &AtomicBoo
     std::fs::rename(&part, zip).map_err(|e| format!("{}: {e}", zip.display()))
 }
 
-/// Removes the `<home>/updates/<version>` folders of versions older than `running`.
+/// A release downloaded, verified, unpacked and its `sm-update.exe` staged: what the apply needs, nothing fetched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ready {
+    pub manifest: Manifest,
+    /// [`version_dir`].
+    pub dir: PathBuf,
+    pub zip: PathBuf,
+    /// The unpacked `Supraman\` folder.
+    pub release: PathBuf,
+    /// The new `sm.exe`'s copy outside the install, which runs `sm update apply`.
+    pub helper: PathBuf,
+}
+
+impl Ready {
+    pub fn version(&self) -> &str {
+        &self.manifest.version
+    }
+}
+
+/// [`READY_FILE`]: the signed manifest, the names in [`version_dir`] and the sha256 of every unpacked file.
+#[derive(Debug, Serialize, Deserialize)]
+struct Marker {
+    signed: Signed,
+    zip: String,
+    release: String,
+    helper: String,
+    files: BTreeMap<String, String>,
+}
+
+fn helper_name() -> String {
+    supraman_core::platform::fs::exe_name("sm-update")
+}
+
+fn hashes(release: &Path) -> Result<BTreeMap<String, String>, String> {
+    let files = supraman_core::install::file_list(release).map_err(|e| format!("{}: {e}", release.display()))?;
+    files
+        .into_iter()
+        .map(|rel| supraman_core::update::sha256_file(&release.join(&rel)).map(|(sha, _)| (rel, sha)).map_err(|e| e.to_string()))
+        .collect()
+}
+
+/// The marker in `folder` checked as the apply would need it: its signature, the zip, every unpacked file and the helper.
+fn verify_ready(folder: &Path, keys: &[VerifyingKey]) -> Result<Ready, String> {
+    let path = folder.join(READY_FILE);
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let marker: Marker = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let manifest = marker.signed.verified(keys)?;
+    let names = (manifest.zip.as_str(), supraman_core::install::ROOT, helper_name());
+    if folder.file_name().and_then(|n| n.to_str()) != Some(manifest.version.as_str()) || (marker.zip.as_str(), marker.release.as_str(), marker.helper.clone()) != names {
+        return Err(format!("{} names another release than its folder", path.display()));
+    }
+    let ready = Ready { dir: folder.to_path_buf(), zip: folder.join(&marker.zip), release: folder.join(&marker.release), helper: folder.join(&marker.helper), manifest };
+    ready.manifest.check_zip(&ready.zip).map_err(|e| e.to_string())?;
+    if hashes(&ready.release)? != marker.files {
+        return Err(format!("the unpacked {} changed since it was verified", ready.release.display()));
+    }
+    let (helper, _) = supraman_core::update::sha256_file(&ready.helper).map_err(|e| e.to_string())?;
+    if marker.files.get(&supraman_core::hook_exe()) != Some(&helper) {
+        return Err(format!("{} is not the release's {}", ready.helper.display(), supraman_core::hook_exe()));
+    }
+    Ok(ready)
+}
+
+/// The version folders newer than `running` that hold a [`READY_FILE`], newest first.
+fn marked(home: &Path, running: &Version) -> Vec<(Version, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir(home)) else { return Vec::new() };
+    let mut found: Vec<_> = entries
+        .flatten()
+        .filter_map(|e| Some((Version::parse(e.file_name().to_str()?).ok().filter(|v| v > running)?, e.path())))
+        .filter(|(_, path)| path.join(READY_FILE).is_file())
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found
+}
+
+/// The newest release newer than `source.running` that [`prepare`] readied and whose files still verify; a marker that
+/// no longer does is removed.
+pub fn ready(home: &Path, source: &Source) -> Option<Ready> {
+    let keys = source.keys.as_ref().ok()?;
+    marked(home, &source.running).into_iter().find_map(|(version, folder)| match verify_ready(&folder, keys) {
+        Ok(ready) => Some(ready),
+        Err(why) => {
+            log::warn!("update {version}: the ready release is discarded: {why}");
+            let _ = std::fs::remove_file(folder.join(READY_FILE));
+            None
+        }
+    })
+}
+
+/// [`prepare`] when it may run unasked: `[updates] check` and `download` on, `available` newer than `source.running`
+/// and not dismissed, and `install` an installed release (its `VERSION`); else `None`, with nothing sent.
+pub fn prepare_if_on(
+    home: &Path,
+    available: &Available,
+    source: &Source,
+    install: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Option<Result<Ready, String>> {
+    let on = Settings::load(home).map_or(true, |s| s.updates.check && s.updates.download);
+    let wanted = available.manifest.semver() > source.running && shows(available, dismissed(home).as_ref());
+    if !on || !wanted || available.zip_url.is_none() || !install.join(supraman_core::install::VERSION).is_file() {
+        return None;
+    }
+    Some(prepare(home, available, source, cancel, progress))
+}
+
+/// `available` ready to apply: a marker that still verifies is taken as it is; else the zip is downloaded (a verified one
+/// already there is kept), checked, unpacked, `sm-update.exe` staged and [`READY_FILE`] written last. Older ready
+/// versions are pruned.
+pub fn prepare(home: &Path, available: &Available, source: &Source, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<Ready, String> {
+    let keys = source.keys.as_ref().map_err(|why| format!("no release key to verify a release with: {why}"))?;
+    let folder = version_dir(home, available.version());
+    let marker = folder.join(READY_FILE);
+    if marker.is_file() {
+        match verify_ready(&folder, keys) {
+            Ok(ready) if ready.manifest == available.manifest => return Ok(ready),
+            Ok(_) => log::warn!("update {}: the ready release is another manifest's", available.version()),
+            Err(why) => log::warn!("update {}: the ready release is discarded: {why}", available.version()),
+        }
+        std::fs::remove_file(&marker).map_err(|e| format!("{}: {e}", marker.display()))?;
+    }
+    let signed = load(home)
+        .signed
+        .filter(|s| s.verified(keys).is_ok_and(|m| m == available.manifest))
+        .ok_or_else(|| format!("the signed manifest of {} is not kept; the next check fetches it", available.version()))?;
+    let downloaded = download(home, available, &source.running, cancel, progress)?;
+    let helper = folder.join(helper_name());
+    let sm = downloaded.release.join(supraman_core::hook_exe());
+    std::fs::copy(&sm, &helper).map_err(|e| format!("cannot copy {} to {}: {e}", sm.display(), helper.display()))?;
+    let files = hashes(&downloaded.release)?;
+    let written = Marker { signed, zip: available.manifest.zip.clone(), release: supraman_core::install::ROOT.into(), helper: helper_name(), files };
+    let bytes = serde_json::to_vec_pretty(&written).map_err(|e| e.to_string())?;
+    supraman_core::fs::write_atomic(&marker, bytes).map_err(|e| format!("{}: {e}", marker.display()))?;
+    prune_downloads(home, &source.running);
+    Ok(Ready { manifest: available.manifest.clone(), dir: folder, zip: downloaded.zip, release: downloaded.release, helper })
+}
+
+/// Removes the `<home>/updates/<version>` folders of versions older than `running`, and those older than the newest
+/// version with a [`READY_FILE`].
 pub fn prune_downloads(home: &Path, running: &Version) {
     let Ok(entries) = std::fs::read_dir(dir(home)) else { return };
+    let newest = marked(home, running).into_iter().next().map(|(v, _)| v);
     for entry in entries.flatten() {
-        let older = entry.file_name().to_str().and_then(|n| Version::parse(n).ok()).is_some_and(|v| v < *running);
+        let Some(version) = entry.file_name().to_str().and_then(|n| Version::parse(n).ok()) else { continue };
+        let older = version < *running || (version > *running && newest.as_ref().is_some_and(|n| version < *n));
         if older && entry.file_type().is_ok_and(|t| t.is_dir()) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
@@ -710,5 +876,146 @@ mod tests {
         assert!(why.starts_with("supraman.exe is locked"), "{why}");
         assert_eq!(failed_apply(home.path(), &Version::new(0, 3, 0)), None);
         assert_eq!(failed_apply(home.path(), &Version::new(0, 1, 0)).map(|(v, _)| v), Some(Version::new(0, 3, 0)));
+    }
+
+    /// Release `version` of `zip` on `fake` as a check finds it, its manifest signed by `key(1)`.
+    fn serve_zip(fake: &FakeWorkman, version: &str, zip: &[u8]) {
+        let base = fake.base().to_string();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), zip).unwrap();
+        let (sha256, size) = supraman_core::update::sha256_file(tmp.path()).unwrap();
+        let bytes = Manifest { sha256, size, ..manifest(version) }.to_bytes();
+        fake.set(LATEST, Answer::json(release(&base, &format!("v{version}"))).api(None));
+        fake.set(MANIFEST_AT, Answer::text(String::from_utf8(bytes.clone()).unwrap()).api(None));
+        fake.set(SIG_AT, Answer::text(String::from_utf8(sign(&bytes, &key(1))).unwrap()).api(None));
+        fake.set("/download/zip", Answer::bytes(zip.to_vec()));
+    }
+
+    fn found(home: &Path, source: &Source) -> Available {
+        match check(home, source).outcome {
+            Outcome::Available(a) => a,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn installed() -> tempfile::TempDir {
+        let install = tempfile::tempdir().unwrap();
+        std::fs::write(install.path().join("VERSION"), "version 0.1.0\n").unwrap();
+        install
+    }
+
+    fn zips_fetched(fake: &FakeWorkman) -> usize {
+        fake.seen().iter().filter(|s| s.target == "/download/zip").count()
+    }
+
+    fn prepared(home: &Path, available: &Available, source: &Source, install: &Path) -> Option<Result<Ready, String>> {
+        prepare_if_on(home, available, source, install, &AtomicBool::new(false), &mut |_, _| {})
+    }
+
+    #[test]
+    fn a_newer_release_found_is_downloaded_verified_unpacked_and_marked_ready() {
+        let (home, install) = (tempfile::tempdir().unwrap(), installed());
+        let fake = FakeWorkman::start(Vec::new());
+        serve_zip(&fake, "0.2.0", &release_zip("0.2.0"));
+        let source = source(&fake, "0.1.0");
+        let available = found(home.path(), &source);
+
+        let got = prepared(home.path(), &available, &source, install.path()).unwrap().unwrap();
+        let folder = version_dir(home.path(), "0.2.0");
+        assert_eq!((got.version(), &got.release, &got.helper), ("0.2.0", &folder.join("Supraman"), &folder.join(helper_name())));
+        assert_eq!(std::fs::read(&got.helper).unwrap(), std::fs::read(got.release.join("sm.exe")).unwrap());
+        let marker: serde_json::Value = serde_json::from_slice(&std::fs::read(folder.join(READY_FILE)).unwrap()).unwrap();
+        assert_eq!(serde_json::from_str::<Manifest>(marker["signed"]["manifest"].as_str().unwrap()).unwrap().version, "0.2.0");
+        assert_eq!((marker["zip"].as_str(), marker["release"].as_str()), (Some("Supraman-0.2.0.zip"), Some("Supraman")));
+        assert_eq!(ready(home.path(), &source), Some(got));
+        assert_eq!(zips_fetched(&fake), 1);
+    }
+
+    #[test]
+    fn a_ready_release_is_taken_with_no_request_and_no_unpack() {
+        let (home, install) = (tempfile::tempdir().unwrap(), installed());
+        let fake = FakeWorkman::start(Vec::new());
+        serve_zip(&fake, "0.2.0", &release_zip("0.2.0"));
+        let source = source(&fake, "0.1.0");
+        let available = found(home.path(), &source);
+        let first = prepared(home.path(), &available, &source, install.path()).unwrap().unwrap();
+        let unpacked = std::fs::metadata(first.release.join("sm.exe")).unwrap().modified().unwrap();
+        let before = fake.seen().len();
+
+        let again = prepare(home.path(), &available, &source, &AtomicBool::new(false), &mut |_, _| panic!("no download")).unwrap();
+        assert_eq!(again, first);
+        assert_eq!(fake.seen().len(), before, "nothing is requested for a ready release");
+        assert_eq!(std::fs::metadata(first.release.join("sm.exe")).unwrap().modified().unwrap(), unpacked, "nothing is unpacked again");
+    }
+
+    #[test]
+    fn a_ready_release_whose_files_changed_is_discarded_and_prepared_again() {
+        let (home, install) = (tempfile::tempdir().unwrap(), installed());
+        let fake = FakeWorkman::start(Vec::new());
+        serve_zip(&fake, "0.2.0", &release_zip("0.2.0"));
+        let source = source(&fake, "0.1.0");
+        let available = found(home.path(), &source);
+        let first = prepared(home.path(), &available, &source, install.path()).unwrap().unwrap();
+        let marker = first.dir.join(READY_FILE);
+
+        let tamper: [(&str, fn(&Ready) -> PathBuf); 4] = [
+            ("an unpacked file", |r| r.release.join("sm.exe")),
+            ("an extra unpacked file", |r| r.release.join("extra.dll")),
+            ("the helper", |r| r.helper.clone()),
+            ("the zip", |r| r.zip.clone()),
+        ];
+        for (what, path) in tamper {
+            std::fs::write(path(&first), b"changed").unwrap();
+            assert_eq!(ready(home.path(), &source), None, "{what}");
+            assert!(!marker.exists(), "{what}: the marker is removed");
+            let fetched = zips_fetched(&fake);
+            let again = prepared(home.path(), &available, &source, install.path()).unwrap().unwrap();
+            assert_eq!(again, first, "{what}");
+            assert_eq!(zips_fetched(&fake), fetched + usize::from(what == "the zip"), "{what}");
+            assert_eq!(ready(home.path(), &source), Some(first.clone()), "{what}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_downloaded_when_off_dismissed_not_newer_or_not_installed() {
+        let fake = FakeWorkman::start(Vec::new());
+        serve_zip(&fake, "0.2.0", &release_zip("0.2.0"));
+        let source = source(&fake, "0.1.0");
+        let install = installed();
+        let cases: [(&str, fn(&Path)); 3] = [
+            ("check off", |home| drop(Settings::update(home, |s| s.updates.check = false).unwrap())),
+            ("download off", |home| drop(Settings::update(home, |s| s.updates.download = false).unwrap())),
+            ("dismissed", |home| dismiss(home, "0.2.0").unwrap()),
+        ];
+        for (what, set) in cases {
+            let home = tempfile::tempdir().unwrap();
+            let available = found(home.path(), &source);
+            set(home.path());
+            assert_eq!(prepared(home.path(), &available, &source, install.path()), None, "{what}");
+        }
+        let home = tempfile::tempdir().unwrap();
+        let available = found(home.path(), &source);
+        let dev = tempfile::tempdir().unwrap();
+        assert_eq!(prepared(home.path(), &available, &source, dev.path()), None, "no VERSION");
+        let same = Source { running: Version::new(0, 2, 0), ..source.clone() };
+        assert_eq!(prepared(home.path(), &available, &same, install.path()), None, "not newer");
+        assert_eq!(zips_fetched(&fake), 0);
+        assert!(!version_dir(home.path(), "0.2.0").exists());
+    }
+
+    #[test]
+    fn an_older_ready_release_goes_when_a_newer_one_is_ready() {
+        let (home, install) = (tempfile::tempdir().unwrap(), installed());
+        let fake = FakeWorkman::start(Vec::new());
+        let source = source(&fake, "0.1.0");
+        serve_zip(&fake, "0.2.0", &release_zip("0.2.0"));
+        let older = prepared(home.path(), &found(home.path(), &source), &source, install.path()).unwrap().unwrap();
+        std::fs::create_dir_all(version_dir(home.path(), "0.1.0")).unwrap();
+
+        serve_zip(&fake, "0.3.0", &release_zip("0.3.0"));
+        let newer = prepared(home.path(), &found(home.path(), &source), &source, install.path()).unwrap().unwrap();
+        assert!(!older.dir.exists(), "the older ready version is pruned");
+        assert!(version_dir(home.path(), "0.1.0").exists(), "the running version's folder stays");
+        assert_eq!(ready(home.path(), &source), Some(newer));
     }
 }
