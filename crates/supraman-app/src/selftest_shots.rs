@@ -339,8 +339,29 @@ async fn open_tabs(view: &Entity<FleetView>, out: &Path, cx: &mut AsyncWindowCon
     crate::selftest::drawn(cx).await?;
     let shot = capture(out.join("supraman-open-tabs.png"), None, cx).await?;
     println!("shot: {}", shot.display());
+    sidebar_panels(view, out, cx).await?;
     view.update(cx, |v, cx| opened.into_iter().for_each(|id| v.close_tab(id, cx)));
     Ok(())
+}
+
+/// The sidebar's three panels: the Inbox with a schedule's card, Open Tabs folded to its header, then Folders.
+async fn sidebar_panels(view: &Entity<FleetView>, out: &Path, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
+    view.update(cx, |v, cx| {
+        v.scheduling.sync_errors.insert(format!("{GROUP}/nightly"), "Task Scheduler refused the task: access is denied".to_string());
+        cx.notify();
+    });
+    crate::selftest::until(view, cx, Duration::from_secs(10), "the Inbox panel", |v| v.hits.borrow().contains_key("inbox-row").then_some(())).await?;
+    crate::selftest::click(view, "open-tabs-row", cx).await?;
+    crate::selftest::until(view, cx, Duration::from_secs(10), "Open Tabs folded", |v| (!v.hits.borrow().contains_key("open-tabs-area")).then_some(())).await?;
+    crate::selftest::drawn(cx).await?;
+    let shot = capture(out.join("supraman-sidebar-panels.png"), None, cx).await?;
+    println!("shot: {}", shot.display());
+    crate::selftest::click(view, "open-tabs-row", cx).await?;
+    view.update(cx, |v, cx| {
+        v.scheduling.sync_errors.clear();
+        cx.notify();
+    });
+    crate::selftest::until(view, cx, Duration::from_secs(10), "Open Tabs open again", |v| v.hits.borrow().contains_key("open-tabs-area").then_some(())).await
 }
 
 /// Other sessions opened at the tree's bottom: the sessions outside every listed folder, each with its folder's name.
