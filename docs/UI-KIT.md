@@ -184,6 +184,12 @@ One mechanic, three uses:
   A `SplitPane` splits along its `Axis`: `Columns` side by side or `Rows` one over the other, nested in
   either, its divider under `<id>-divider`. Its owner keeps a side's px or, with `render_fraction`, the first
   side's share (0..1, the default a share too), so it keeps its proportions as the window resizes, the mins in px.
+  A `Stack` is a column of panes whose borders trade height between the open neighbours; each pane's header
+  is a `split::SectionHeader` (chevron, icon and title, count, a hover action in the count's place, actions
+  after it; `Look::Caption` the ref panel's, `Look::Title` the sidebar's bold title and `badge`; `heading` its
+  line alone, for a card over the pane). `render_fitted` takes each pane's `Fit`: `min` in place of the stack's,
+  `fit` its content's height with its header, which it never grows past, a drag included, its spare room
+  going to the open panes beside it.
 - **Reorder**: `dnd::Sortable<P>` over a list or the tab strip: each item says the `Edge` a payload
   over it lands on (the owner's rule: `lands(from, to)` for an index, `folder_edits::landing` and
   `group_landing` for the sidebar), the insertion line is drawn there in `Roles::drop_border` at
@@ -322,7 +328,8 @@ supraman-ui/src/
   patterns/            details page, settings_page (registry, page list, row), placeholder,
                        inbox_card, session (lead, Open)
   clipped.rs marks.rs matcher.rs icon.rs fonts.rs hit.rs clipboard.rs folder_picker.rs
-  split.rs tabs/ term_element/ themes/
+  split.rs split/      SplitPane, HeightBar, Stack; header (SectionHeader)
+  tabs/ term_element/ themes/
   gallery.rs gallery/  §10
 ```
 

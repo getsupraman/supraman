@@ -8,16 +8,22 @@ use crate::tokens;
 /// A result group's count badge.
 pub fn count(n: usize, cx: &App) -> Div {
     let colors = cx.theme().colors();
-    badge(n, colors.element_background, colors.text)
+    badge(n.to_string(), colors.element_background, colors.text)
+}
+
+/// [`count`] of words in place of a number (a pane header's `shown/total`).
+pub fn words(words: impl Into<SharedString>, cx: &App) -> Div {
+    let colors = cx.theme().colors();
+    badge(words, colors.element_background, colors.text)
 }
 
 /// A count of what waits for the user (the Work navigator's Needs you): [`count`] on the error colour.
 pub fn alert_count(n: usize, cx: &App) -> Div {
     let error = cx.theme().status().error;
-    badge(n, error, crate::themes::on(error))
+    badge(n.to_string(), error, crate::themes::on(error))
 }
 
-fn badge(n: usize, bg: Hsla, fg: Hsla) -> Div {
+fn badge(words: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Div {
     div()
         .flex_none()
         .min_w(px(18.))
@@ -27,5 +33,5 @@ fn badge(n: usize, bg: Hsla, fg: Hsla) -> Div {
         .text_size(tokens::text::SMALL)
         .text_center()
         .text_color(fg)
-        .child(SharedString::from(n.to_string()))
+        .child(Into::<SharedString>::into(words))
 }

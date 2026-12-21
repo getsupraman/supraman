@@ -56,7 +56,7 @@
 "supraman-git-view/src/git_view/ref_panel/marks.rs" = 1
 "supraman-git-view/src/git_view/ref_panel/mod.rs" = 6
 "supraman-git-view/src/git_view/ref_panel/overlay.rs" = 3
-"supraman-git-view/src/git_view/ref_panel/render.rs" = 9
+"supraman-git-view/src/git_view/ref_panel/render.rs" = 8
 "supraman-git-view/src/git_view/ref_panel/worktrees.rs" = 1
 "supraman-git-view/src/git_view/refresh.rs" = 3
 "supraman-git-view/src/git_view/wip/compose.rs" = 1
@@ -98,6 +98,7 @@
 "supraman-ui/src/patterns/session.rs" = 1
 "supraman-ui/src/scroll/bar.rs" = 5
 "supraman-ui/src/split.rs" = 6
+"supraman-ui/src/split/header.rs" = 1
 "supraman-ui/src/surfaces/card.rs" = 1
 "supraman-ui/src/surfaces/dialog.rs" = 2
 "supraman-ui/src/surfaces/form.rs" = 1

@@ -117,7 +117,7 @@ impl RefPanel {
             .flex_shrink(1.)
             .min_h_0()
             .h(px(ROW * rows as f32));
-        let header = div().flex_none().px(tokens::space::L).py(tokens::space::S).child(self.header(section, true, None, cx));
+        let header = div().flex_none().px(tokens::space::L).py(tokens::space::S).child(self.header(section, true).heading(cx));
         let card = card::floating(cx)
             .id(OVERLAY)
             .track_focus(&focus)

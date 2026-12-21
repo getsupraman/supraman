@@ -1,19 +1,18 @@
 //! The panel painted; hit keys `refpanel-{row,name,mark}-<path>`, `-filter`, `-show-all`, `-collapse`, `-expand`, `-strip-<section>`, `-sections-divider-<pane>`, `-{remote,worktrees}-add`, `-{remote,worktrees}-count`.
 
-use gpui::{Focusable as _, AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{Focusable as _, AnyElement, App, ClickEvent, Context, Div, Hsla, IntoElement, Render, Window, div, prelude::*, px};
 use supraman_gitman::short_sha;
 use supraman_ui::controls::button;
 use supraman_ui::clipped;
 use supraman_ui::focus;
 use supraman_ui::hit::hit_target;
 use supraman_ui::icon::Icon;
-use supraman_ui::label::{Label, LabelMark};
 use supraman_ui::matcher::highlighted;
-use supraman_ui::split::{Pane, Stack};
+use supraman_ui::split::{Pane, SectionHeader, Stack};
 use supraman_runtime::stall;
 use supraman_ui::tokens;
 use supraman_ui::controls::tooltip::Tooltip;
-use supraman_ui::list::tree::{Item, LEAD, Row, TreeList};
+use supraman_ui::list::tree::{Item, Row, TreeList};
 use theme::ActiveTheme as _;
 
 use super::marks::MARK;
@@ -50,31 +49,11 @@ impl RefPanel {
         !keys.is_empty() && keys.iter().all(|k| !self.walk.walks(k))
     }
 
-    /// `add`: a button shown in the count's place while the header's `group` is hovered.
-    pub(super) fn header(&self, section: Section, open: bool, add: Option<(String, AnyElement)>, cx: &App) -> AnyElement {
-        let muted = secondary(cx.theme().colors());
-        let count = div().flex_none().pr_1().text_xs().text_color(muted).child(count_words(self.count_of(section), section, open));
-        let count = match add {
-            Some((group, add)) => div()
-                .relative()
-                .flex()
-                .flex_none()
-                .items_center()
-                .child(count.group_hover(group, |s| s.opacity(0.)))
-                .child(hit_target(&self.hits, format!("{LIST}-{}-count", section.key())))
-                .child(div().absolute().top_0().bottom_0().right_0().flex().items_center().child(add))
-                .into_any_element(),
-            None => count.into_any_element(),
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .w_full()
-            .min_w_0()
-            .child(Label::new(section.title()).mark(LabelMark::Svg(section.icon().svg(ICON, muted))).gap(tokens::space::M).size(tokens::text::SMALL).color(muted).font_weight(FontWeight::SEMIBOLD).flex_1())
-            .child(count)
-            .into_any_element()
+    /// `section`'s header under `refpanel-row-<section>`, its count the shown of the total while it hides some.
+    pub(super) fn header(&self, section: Section, open: bool) -> SectionHeader {
+        SectionHeader::new(&self.hits, format!("{LIST}-row-{}", section.key()), section.title())
+            .icon(section.icon())
+            .count(count_words(self.count_of(section), section, open))
     }
 
     fn folder(&self, row: &Row<'_, Entry, Keys>, keys: &Keys, cx: &mut Context<Self>) -> Div {
@@ -202,25 +181,19 @@ impl RefPanel {
         div().flex().flex_col().items_center().gap_2().pt_1().w(STRIP).h_full().child(expand).children(sections)
     }
 
-    /// A section's header, under `refpanel-row-<section>`: a click opens or closes it.
+    /// A section's pane header: a click opens or closes it.
     fn pane_header(&self, section: Section, open: bool, cx: &mut Context<Self>) -> AnyElement {
-        let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
         let key = section.key();
-        button::ghost(&self.hits, format!("{LIST}-row-{key}"), cx)
-            .child(supraman_ui::popup::open_fill(self.hits.key(&format!("{LIST}-row-{key}"))))
-            .flex()
-            .items_center()
-            .h(px(ROW))
-            .px_2()
-            .border_t(tokens::stroke::HAIRLINE)
-            .border_color(cx.theme().colors().border_variant)
-            .child(Label::element(self.header(section, open, self.add_button(section, cx), cx)).mark(LabelMark::Svg(chevron.svg(ICON, secondary(cx.theme().colors())))).slot(px(LEAD)).gap(gpui::Pixels::ZERO).size(tokens::text::SMALL).flex_1())
-            .children((section == Section::Worktrees).then(|| self.refresh_wips(cx)).flatten())
-            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                this.open_section_menu(section, e.position, cx);
-            }))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        let add = self.add_button(section, cx);
+        let header = self.header(section, open);
+        let header = if add.is_some() { header.count_key(format!("{LIST}-{key}-count")) } else { header };
+        header
+            .open(open)
+            .height(px(ROW))
+            .reveal(add)
+            .action((section == Section::Worktrees).then(|| self.refresh_wips(cx)).flatten())
+            .on_menu(cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_section_menu(section, e.position, cx)))
+            .on_toggle(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.tree.toggle(key);
                 cx.emit(RefEvent::Layout);
                 cx.notify();
@@ -229,20 +202,20 @@ impl RefPanel {
     }
 
     /// REMOTE's and WORKTREES' header +, in its count's place while the header is hovered.
-    fn add_button(&self, section: Section, cx: &mut Context<Self>) -> Option<(String, AnyElement)> {
+    fn add_button(&self, section: Section, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (tip, event): (_, fn() -> RefEvent) = match section {
             Section::Remote => ("Add Remote", || RefEvent::AddRemote),
             Section::Worktrees => ("Add a new worktree", || RefEvent::AddWorktree),
             _ => return None,
         };
         let group = format!("{LIST}-row-{}", section.key());
-        let plus = button::Button::new(&self.hits, format!("{LIST}-{}-add", section.key())).icon(Icon::Plus.svg(ICON, cx.theme().status().success)).icon_only(ROW_BUTTON).reveal(group.clone(), false)
+        let plus = button::Button::new(&self.hits, format!("{LIST}-{}-add", section.key())).icon(Icon::Plus.svg(ICON, cx.theme().status().success)).icon_only(ROW_BUTTON).reveal(group, false)
             .tooltip(Tooltip::text(tip))
             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 cx.emit(event());
             }));
-        Some((group, plus.into_any_element()))
+        Some(plus.into_any_element())
     }
 
     fn section_list(&self, section: Section, cx: &mut Context<Self>) -> AnyElement {

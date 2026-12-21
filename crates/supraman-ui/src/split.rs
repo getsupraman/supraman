@@ -8,6 +8,9 @@ use theme::ActiveTheme as _;
 use crate::hit::{HitTargets, hit_target};
 use crate::tokens;
 
+pub mod header;
+pub use header::{Look, SectionHeader};
+
 /// A divider's grab strip, across it, and where it starts before the divider's line.
 const GRIP: Pixels = px(7.);
 const GRIP_BEFORE: Pixels = px(-3.);
@@ -237,11 +240,12 @@ impl HeightBar {
     }
 }
 
-/// Panes in a column whose borders drag height between the open neighbours (see `dragged_heights`); a closed one is its header.
+/// Panes in a column whose borders drag height between the open neighbours (see `dragged_heights`); a closed one is its
+/// header, every one a [`SectionHeader`].
 pub struct Stack {
     /// The column's element id; its borders paint under `<id>-divider-<pane>`.
     pub id: SharedString,
-    /// An open pane's least height, its header included.
+    /// An open pane's least height, its header included, unless its [`Fit`] gives its own.
     pub min: Pixels,
 }
 
@@ -250,6 +254,30 @@ pub struct Pane {
     pub header: AnyElement,
     pub body: Option<AnyElement>,
     pub height: Pixels,
+}
+
+/// An open pane's own bounds, its header included: `min` in place of the stack's, and `fit` its content's whole height,
+/// which it never grows past, the room it leaves going to the open panes beside it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Fit {
+    pub min: Option<Pixels>,
+    pub fit: Option<Pixels>,
+}
+
+/// A pane as the stack weighs it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Given {
+    open: bool,
+    height: Pixels,
+    min: Pixels,
+    cap: Option<Pixels>,
+}
+
+impl Given {
+    fn of(open: bool, height: Pixels, fit: Fit, min: Pixels) -> Self {
+        let min = fit.min.unwrap_or(min);
+        Given { open, height, min: fit.fit.map_or(min, |cap| min.min(cap)), cap: fit.fit }
+    }
 }
 
 /// The panes' bounds as last laid out, which a drag measures from; the owner keeps it between frames.
@@ -267,10 +295,24 @@ impl Stack {
         on_resize_end: impl Fn(&mut V, &mut Context<V>) + Clone + 'static,
         cx: &mut Context<V>,
     ) -> Div {
-        let given: Vec<(bool, Pixels)> = panes.iter().map(|p| (p.body.is_some(), p.height)).collect();
+        let panes = panes.into_iter().map(|pane| (pane, Fit::default())).collect();
+        self.render_fitted(state, panes, hits, on_resize, on_resize_end, cx)
+    }
+
+    /// [`Stack::render`] with each pane's [`Fit`].
+    pub fn render_fitted<V: 'static>(
+        &self,
+        state: &StackState,
+        panes: Vec<(Pane, Fit)>,
+        hits: &HitTargets,
+        on_resize: impl Fn(&mut V, Vec<Pixels>, &mut Context<V>) + Clone + 'static,
+        on_resize_end: impl Fn(&mut V, &mut Context<V>) + Clone + 'static,
+        cx: &mut Context<V>,
+    ) -> Div {
+        let given: Vec<Given> = panes.iter().map(|(pane, fit)| Given::of(pane.body.is_some(), pane.height, *fit, self.min)).collect();
         state.0.borrow_mut().resize(panes.len(), None);
         let weights = weights(&given);
-        let (id, min, measured) = (self.id.clone(), self.min, state.clone());
+        let (id, measured, limits) = (self.id.clone(), state.clone(), given.clone());
         let dragged = format!("{}-divider-", hits.key(&id));
         let drag = on_resize.clone();
         let column = div().flex().flex_col().size_full().min_h_0().overflow_hidden().on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DraggedDivider>, _, cx| {
@@ -278,12 +320,12 @@ impl Stack {
             if !divider.0.starts_with(&dragged) {
                 return;
             }
-            if let Some(heights) = dragged_heights(&measured.0.borrow(), &given, divider.1, e.event.position.y, min) {
+            if let Some(heights) = dragged_heights(&measured.0.borrow(), &limits, divider.1, e.event.position.y) {
                 drag(this, heights, cx);
             }
         }));
         let count = panes.len();
-        let children = panes.into_iter().enumerate().map(|(i, pane)| {
+        let children = panes.into_iter().enumerate().map(|(i, (pane, _))| {
             let open = pane.body.is_some();
             let border = (i > 0).then(|| {
                 let (reset, end, reset_end) = (on_resize.clone(), on_resize_end.clone(), on_resize_end.clone());
@@ -304,7 +346,7 @@ impl Stack {
             let mut pane_div = div().relative().flex().flex_col().min_h_0().child(record).child(div().relative().flex_none().child(pane.header).children(border));
             if open {
                 pane_div.style().flex_grow = Some(weights[i]);
-                pane_div = pane_div.flex_shrink(1.).flex_basis(Pixels::ZERO).min_h(min).children(pane.body.map(|b| div().flex().flex_col().flex_1().min_h_0().child(b)));
+                pane_div = pane_div.flex_shrink(1.).flex_basis(Pixels::ZERO).min_h(given[i].min).when_some(given[i].cap, |d, cap| d.max_h(cap)).children(pane.body.map(|b| div().flex().flex_col().flex_1().min_h_0().child(b)));
             } else {
                 pane_div = pane_div.flex_none();
             }
@@ -315,27 +357,31 @@ impl Stack {
 }
 
 /// Each open pane's flex weight: its height, or the mean of the set ones (one apiece when none is set).
-fn weights(given: &[(bool, Pixels)]) -> Vec<f32> {
-    let set: Vec<f32> = given.iter().filter(|(open, h)| *open && *h > Pixels::ZERO).map(|(_, h)| f32::from(*h)).collect();
+fn weights(given: &[Given]) -> Vec<f32> {
+    let set: Vec<f32> = given.iter().filter(|g| g.open && g.height > Pixels::ZERO).map(|g| f32::from(g.height)).collect();
     let fill = if set.is_empty() { 1. } else { set.iter().sum::<f32>() / set.len() as f32 };
-    given.iter().map(|(_, h)| if *h > Pixels::ZERO { f32::from(*h) } else { fill }).collect()
+    given.iter().map(|g| if g.height > Pixels::ZERO { f32::from(g.height) } else { fill }).collect()
 }
 
 /// Every pane's height with the border above pane `border` at `y`: the nearest open pane above it and the nearest
-/// open one at or below it trade height, each held at `min`; `None` without one on either side or unmeasured.
-fn dragged_heights(bounds: &[Option<Bounds<Pixels>>], given: &[(bool, Pixels)], border: usize, y: Pixels, min: Pixels) -> Option<Vec<Pixels>> {
-    let above = (0..border).rev().find(|i| given[*i].0)?;
-    let below = (border..given.len()).find(|i| given[*i].0)?;
+/// open one at or below it trade height, each held within its min and cap; `None` without one on either side,
+/// unmeasured, or with no room for both.
+fn dragged_heights(bounds: &[Option<Bounds<Pixels>>], given: &[Given], border: usize, y: Pixels) -> Option<Vec<Pixels>> {
+    let above = (0..border).rev().find(|i| given[*i].open)?;
+    let below = (border..given.len()).find(|i| given[*i].open)?;
     let at = |i: usize| bounds.get(i).copied().flatten();
     let (top, bottom) = (at(above)?.top(), at(below)?.bottom());
     let fixed = |range: std::ops::Range<usize>| range.map(|i| at(i).map_or(Pixels::ZERO, |b| b.size.height)).fold(Pixels::ZERO, |s, h| s + h);
     let (over, under) = (fixed(above + 1..border), fixed(border..below));
     let shared = bottom - top - over - under;
-    if shared < min * 2. {
+    let (a, b) = (given[above], given[below]);
+    let least = b.cap.map_or(a.min, |cap| a.min.max(shared - cap));
+    let most = a.cap.map_or(shared - b.min, |cap| cap.min(shared - b.min));
+    if least > most {
         return None;
     }
-    let first = (y - top - over).clamp(min, shared - min);
-    let mut heights: Vec<Pixels> = given.iter().enumerate().map(|(i, (open, h))| if *open { at(i).map_or(*h, |b| b.size.height) } else { *h }).collect();
+    let first = (y - top - over).clamp(least, most);
+    let mut heights: Vec<Pixels> = given.iter().enumerate().map(|(i, g)| if g.open { at(i).map_or(g.height, |b| b.size.height) } else { g.height }).collect();
     heights[above] = first;
     heights[below] = shared - first;
     Some(heights)
@@ -519,6 +565,58 @@ mod tests {
         cx.run_until_parked();
         let heights = view.read_with(cx, |p, _| p.heights.clone());
         assert!(heights[0] == px(60.) && (heights[2] - px(240.)).abs() < px(1.), "the border above the closed pane too, A held at its min: {heights:?}");
+    }
+
+    struct Fitted {
+        hits: HitTargets,
+        state: StackState,
+        heights: Vec<Pixels>,
+    }
+
+    impl Render for Fitted {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let panes = ["a", "b", "c"]
+                .iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    let pane = Pane { header: div().h(px(20.)).child(*name).into_any_element(), body: Some(div().size_full().into_any_element()), height: self.heights[i] };
+                    (pane, Fit { min: None, fit: (i == 0).then_some(px(50.)) })
+                })
+                .collect();
+            let stack = Stack { id: "fitted".into(), min: px(60.) };
+            let column = stack.render_fitted(&self.state, panes, &self.hits, |this: &mut Fitted, heights, cx| {
+                this.heights = heights;
+                cx.notify();
+            }, |_: &mut Fitted, _| {}, cx);
+            div().h(px(320.)).w(px(200.)).child(column)
+        }
+    }
+
+    #[gpui::test]
+    fn a_pane_fitted_to_its_content_gives_its_spare_room_to_the_panes_beside_it(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init_globals(cx, "test"));
+        let (view, cx) = cx.add_window_view(|_, _| Fitted { hits: HitTargets::default(), state: StackState::default(), heights: vec![px(0.); 3] });
+        cx.run_until_parked();
+        let bounds = |cx: &mut VisualTestContext| view.read_with(cx, |p, _| p.state.0.borrow().iter().map(|b| b.unwrap().size.height).collect::<Vec<_>>());
+        let laid = bounds(cx);
+        assert!(laid[0] == px(50.) && (laid[1] - px(135.)).abs() < px(1.) && (laid[2] - px(135.)).abs() < px(1.), "A at its content, B and C share the rest: {laid:?}");
+        let start = view.read_with(cx, |p, _| p.hits.borrow().get("fitted-divider-1").copied()).expect("a border paints").bounds.center();
+        drag(cx, start, start + point(px(0.), px(60.)));
+        let heights = view.read_with(cx, |p, _| p.heights.clone());
+        assert!(heights[0] == px(50.) && (heights[1] - px(135.)).abs() < px(1.), "a drag never grows A past its content: {heights:?}");
+        let laid = bounds(cx);
+        assert_eq!(laid[0], px(50.), "laid out so: {laid:?}");
+    }
+
+    #[test]
+    fn a_panes_own_min_holds_it_in_place_of_the_stacks() {
+        let pane = |top: f32, height: f32| Some(Bounds::new(point(px(0.), px(top)), gpui::size(px(200.), px(height))));
+        let bounds = [pane(0., 150.), pane(150., 150.)];
+        let given = [Given::of(true, px(150.), Fit::default(), px(60.)), Given::of(true, px(150.), Fit { min: Some(px(100.)), fit: None }, px(60.))];
+        let heights = dragged_heights(&bounds, &given, 1, px(280.)).expect("both panes are open and measured");
+        assert_eq!(heights, [px(200.), px(100.)], "B held at its own min, not the stack's");
+        let heights = dragged_heights(&bounds, &given, 1, px(10.)).expect("both panes are open and measured");
+        assert_eq!(heights, [px(60.), px(240.)], "A held at the stack's");
     }
 
     struct Nested {
