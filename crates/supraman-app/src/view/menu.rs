@@ -151,7 +151,7 @@ pub fn folder_items(entry: &EntryNode, folder: &FolderNode, closed_background: b
     let pos = entry.listed_of(folder).pos;
     if folder.excluded {
         let mut items: Vec<MenuItem> = pos.map(|pos| item("include-folder", "Include Folder", MenuAction::IncludeFolder { pos, path: folder.path.clone() })).into_iter().collect();
-        items.push(item("open-folder", "Open folder", MenuAction::OpenFolder(folder.path.clone())));
+        items.extend([item("open-folder", "Open folder", MenuAction::OpenFolder(folder.path.clone())), copy_path(&folder.path)]);
         return items;
     }
     let place = folder.place();
@@ -169,6 +169,7 @@ pub fn folder_items(entry: &EntryNode, folder: &FolderNode, closed_background: b
     items.extend([
         item("open-terminal", "Open terminal here", MenuAction::OpenTerminal { cwd: folder.path.clone(), place }),
         item("open-folder", "Open folder", MenuAction::OpenFolder(folder.path.clone())),
+        copy_path(&folder.path),
         item("details", "Details", MenuAction::Details(MenuTarget::Folder(folder.key.clone()))),
     ]);
     if top && closed_background {
@@ -185,6 +186,10 @@ pub fn folder_items(entry: &EntryNode, folder: &FolderNode, closed_background: b
         });
     }
     items
+}
+
+fn copy_path(path: &std::path::Path) -> MenuItem {
+    item("copy-path", "Copy full path", MenuAction::Copy(path.display().to_string()))
 }
 
 pub fn session_items(
@@ -358,49 +363,63 @@ mod tests {
     fn a_folder_menu_preselects_its_folder_and_a_top_level_one_holds_its_entrys_items() {
         let group = node(true);
         let items = folder_items(&group, &group.folders[0], true, None);
-        assert_eq!(keys(&items), ["new-claude", "new-task", "new-scheduled-task", "open-git", "work", "open-terminal", "open-folder", "details", "subfolders", "remove-folder"]);
+        assert_eq!(keys(&items), ["new-claude", "new-task", "new-scheduled-task", "open-git", "work", "open-terminal", "open-folder", "copy-path", "details", "subfolders", "remove-folder"]);
         assert_eq!(items[4].action, MenuAction::Work(Target::Folder(r"C:\demo\Alpha".into())), "a group's folder opens its own Work");
         let items: Vec<MenuItem> = items.into_iter().filter(|i| i.key != "work").collect();
         assert_eq!(items[0].action, MenuAction::NewClaude { cwd: r"C:\demo\Alpha".into(), title: "demo · Alpha · claude".into() });
         assert_eq!(items[1].action, MenuAction::NewTask { entry: "demo".into(), folder: Some(r"C:\demo\Alpha".into()), scheduled: false }, "the folder is preselected");
         assert_eq!(items[2].action, MenuAction::NewTask { entry: "demo".into(), folder: Some(r"C:\demo\Alpha".into()), scheduled: true });
         assert_eq!(items[3].action, MenuAction::OpenGit(r"C:\demo\Alpha".into()));
-        assert_eq!(items[6].action, MenuAction::Details(MenuTarget::Folder("demo/Alpha".into())), "a group's folder has its own Details");
-        assert_eq!((items[7].label.as_str(), &items[7].action), ("Show sub folders", &MenuAction::ShowSubfolders { pos: Pos::member(2, 0), path: r"C:\demo\Alpha".into(), show: true }));
-        assert_eq!((items[8].label.as_str(), &items[8].action), ("Remove Folder", &MenuAction::RemoveFolder { pos: Pos::member(2, 0), path: r"C:\demo\Alpha".into() }));
+        assert_eq!(items[7].action, MenuAction::Details(MenuTarget::Folder("demo/Alpha".into())), "a group's folder has its own Details");
+        assert_eq!((items[8].label.as_str(), &items[8].action), ("Show sub folders", &MenuAction::ShowSubfolders { pos: Pos::member(2, 0), path: r"C:\demo\Alpha".into(), show: true }));
+        assert_eq!((items[9].label.as_str(), &items[9].action), ("Remove Folder", &MenuAction::RemoveFolder { pos: Pos::member(2, 0), path: r"C:\demo\Alpha".into() }));
         let top = node(false);
         let items = folder_items(&top, &top.folders[0], true, None);
-        assert_eq!(keys(&items), ["new-claude", "new-task", "new-scheduled-task", "open-git", "work", "open-terminal", "open-folder", "details", "delete-closed", "subfolders", "remove-folder"]);
+        assert_eq!(keys(&items), ["new-claude", "new-task", "new-scheduled-task", "open-git", "work", "open-terminal", "open-folder", "copy-path", "details", "delete-closed", "subfolders", "remove-folder"]);
         assert_eq!((items[4].label.as_str(), &items[4].action), ("Open Work", &MenuAction::Work(Target::Folder(r"C:\demo\Alpha".into()))));
         assert_eq!(items[4].dimmed, None);
-        assert_eq!(items[7].action, MenuAction::Details(MenuTarget::Folder("Alpha".into())));
-        assert_eq!(items[8].action, MenuAction::DeleteClosed("Alpha".into()));
-        assert_eq!(items[10].action, MenuAction::RemoveFolder { pos: Pos::top(1), path: r"C:\demo\Alpha".into() });
+        assert_eq!(items[8].action, MenuAction::Details(MenuTarget::Folder("Alpha".into())));
+        assert_eq!(items[9].action, MenuAction::DeleteClosed("Alpha".into()));
+        assert_eq!(items[11].action, MenuAction::RemoveFolder { pos: Pos::top(1), path: r"C:\demo\Alpha".into() });
         let mut plain = top.clone();
         plain.folders[0].kind = supraman_core::FolderKind::Plain;
         plain.folders[0].shows_subfolders = true;
         let items = folder_items(&plain, &plain.folders[0], false, Some("No Workman project is bound to this folder's repo".into()));
         assert_eq!(items.iter().find(|i| i.key == "work").and_then(|i| i.dimmed.as_deref()), Some("No Workman project is bound to this folder's repo"), "an unbound folder's Open Work says why");
         assert!(!keys(&items).contains(&"open-git"), "Open Git only for a repo");
-        assert_eq!((items[7].label.as_str(), &items[7].action), ("Hide sub folders", &MenuAction::ShowSubfolders { pos: Pos::top(1), path: r"C:\demo\Alpha".into(), show: false }));
+        assert_eq!((items[8].label.as_str(), &items[8].action), ("Hide sub folders", &MenuAction::ShowSubfolders { pos: Pos::top(1), path: r"C:\demo\Alpha".into(), show: false }));
         let child = FolderNode { parent: Some("Alpha".into()), ..folder("Alpha/gaia") };
         let items = folder_items(&top, &child, true, None);
-        assert_eq!(keys(&items), ["new-claude", "new-task", "new-scheduled-task", "open-git", "work", "open-terminal", "open-folder", "details", "subfolders", "exclude-folder"], "a shown child is no entry: no Remove Folder");
+        assert_eq!(keys(&items), ["new-claude", "new-task", "new-scheduled-task", "open-git", "work", "open-terminal", "open-folder", "copy-path", "details", "subfolders", "exclude-folder"], "a shown child is no entry: no Remove Folder");
         assert_eq!(items[2].action, MenuAction::NewTask { entry: "Alpha".into(), folder: Some(child.path.clone()), scheduled: true }, "a shown child's own folder");
         assert_eq!(items[4].action, MenuAction::Work(Target::Folder(child.path.clone())));
-        assert_eq!((items[8].label.as_str(), &items[8].action), ("Show sub folders", &MenuAction::ShowSubfolders { pos: Pos::top(1), path: child.path.clone(), show: true }));
-        assert_eq!((items[9].label.as_str(), &items[9].action), ("Exclude Folder", &MenuAction::ExcludeFolder { pos: Pos::top(1), path: child.path.clone() }), "by its entry's position");
+        assert_eq!((items[9].label.as_str(), &items[9].action), ("Show sub folders", &MenuAction::ShowSubfolders { pos: Pos::top(1), path: child.path.clone(), show: true }));
+        assert_eq!((items[10].label.as_str(), &items[10].action), ("Exclude Folder", &MenuAction::ExcludeFolder { pos: Pos::top(1), path: child.path.clone() }), "by its entry's position");
         let member_child = FolderNode { parent: Some("demo/Alpha".into()), ..folder("demo/Alpha/gaia") };
         let in_group = EntryNode { folders: vec![group.folders[0].clone(), member_child.clone()], ..group.clone() };
         let items = folder_items(&in_group, &member_child, false, None);
         assert_eq!(items[2].action, MenuAction::NewTask { entry: "demo".into(), folder: Some(member_child.path.clone()), scheduled: true }, "a group member's shown child's own folder");
         let excluded = FolderNode { excluded: true, ..child.clone() };
         let items = folder_items(&top, &excluded, true, None);
-        assert_eq!(keys(&items), ["include-folder", "open-folder"], "an excluded row has no New task");
+        assert_eq!(keys(&items), ["include-folder", "open-folder", "copy-path"], "an excluded row has no New task");
         assert_eq!((items[0].label.as_str(), &items[0].action), ("Include Folder", &MenuAction::IncludeFolder { pos: Pos::top(1), path: child.path.clone() }));
         let schedules = schedules_items("demo", Path::new(r"C:\demo\Alpha"));
         assert_eq!(keys(&schedules), ["new-scheduled-task"]);
         assert_eq!(schedules[0].action, MenuAction::NewTask { entry: "demo".into(), folder: Some(r"C:\demo\Alpha".into()), scheduled: true }, "in its folder");
+    }
+
+    #[test]
+    fn every_folder_menu_copies_its_full_path_after_open_folder_and_a_groups_has_none() {
+        let top = node(false);
+        let child = FolderNode { parent: Some("Alpha".into()), path: r"C:\demo\Alpha\gaia".into(), ..folder("Alpha/gaia") };
+        let excluded = FolderNode { excluded: true, ..child.clone() };
+        for (kind, row) in [("listed", &top.folders[0]), ("shown sub folder", &child), ("excluded", &excluded)] {
+            let items = folder_items(&top, row, false, None);
+            let at = items.iter().position(|i| i.key == "open-folder").unwrap_or_else(|| panic!("the {kind} menu has Open folder"));
+            let copy = items.get(at + 1).unwrap_or_else(|| panic!("the {kind} menu ends at Open folder"));
+            assert_eq!((&*copy.key, copy.label.as_str(), &copy.action), ("copy-path", "Copy full path", &MenuAction::Copy(row.path.display().to_string())), "the {kind} menu");
+        }
+        assert!(!keys(&group_items(&node(true), true)).contains(&"copy-path"), "a group is no folder");
     }
 
     #[test]

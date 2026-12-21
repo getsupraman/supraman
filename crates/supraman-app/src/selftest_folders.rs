@@ -259,8 +259,8 @@ async fn exclude(view: &Entity<FleetView>, child: &Path, name: &str, home: &Path
     shot("folder-excluded", cx).await;
     press_painted(view, &faint, MouseButton::Right, cx).await?;
     let keys = menu_open(view, &title, cx).await?;
-    if keys.iter().map(|k| k.as_ref()).collect::<Vec<_>>() != ["include-folder", "open-folder"] {
-        bail!("the excluded {base}'s menu is {keys:?}, expected Include Folder, Open folder");
+    if keys.iter().map(|k| k.as_ref()).collect::<Vec<_>>() != ["include-folder", "open-folder", "copy-path"] {
+        bail!("the excluded {base}'s menu is {keys:?}, expected Include Folder, Open folder, Copy full path");
     }
     click(view, "menu-include-folder", cx).await?;
     until(view, cx, WITHIN, "the included row back", |v| (!excluded_in(v, child) && v.shown(&row) && !v.shown(&faint)).then_some(())).await?;

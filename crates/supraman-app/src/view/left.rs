@@ -176,6 +176,12 @@ pub(super) fn tree_label<E: Styled + ParentElement>(hits: &HitTargets, key: &str
     label.relative().child(hit_target(hits, format!("tree-label-{key}")))
 }
 
+/// A folder row's name, its full path as its tooltip.
+pub(super) fn folder_label(hits: &HitTargets, tree_key: &str, folder: &FolderNode) -> Stateful<Div> {
+    let name = div().id(SharedString::from(format!("folder-name-{tree_key}"))).flex_none().whitespace_nowrap();
+    tree_label(hits, tree_key, name.tooltip(Tooltip::text(folder.path.display().to_string())).child(SharedString::from(folder.name.clone())))
+}
+
 fn glyph_button(hits: &HitTargets, key: String, icon: Icon, tip: impl Into<SharedString>, cx: &gpui::App) -> button::Button {
     button::Button::new(hits, key).icon(icon.svg(14., cx.theme().colors().text_muted)).icon_only(tokens::control::SMALL.height).tooltip(Tooltip::text(tip))
 }
@@ -801,7 +807,7 @@ impl FleetView {
             .when(empty, |d| d.text_color(quiet(cx)))
             .child(disclosure((!empty).then_some(open), secondary(cx)))
             .child(icon_slot(&self.hits, &tree_key, Some(if git { Icon::GitFolder } else { Icon::Folder }.slotted(grid::ICON, secondary(cx)).into_any_element())))
-            .child(tree_label(&self.hits, &tree_key, div().flex_none().whitespace_nowrap().when(top, |d| d.font_weight(FontWeight::BOLD)).child(SharedString::from(repo.name.clone()))))
+            .child(folder_label(&self.hits, &tree_key, repo).when(top, |d| d.font_weight(FontWeight::BOLD)))
             .child(clipped(format!("branch-{key}"), branch, false).text_xs().text_color(secondary(cx)).child(hit_target(&self.hits, format!("branch-{key}"))))
             .child(div().relative().flex_1().child(hit_target(&self.hits, format!("repo-room-{key}"))))
             .child(div().flex().flex_none().items_center().gap(tokens::space::XS).children(history).child(new_claude).child(terminal).children(work))
@@ -1036,6 +1042,10 @@ pub(super) fn level(entry: &EntryNode) -> usize {
 pub(super) fn folder_level(entry: &EntryNode, folder: &FolderNode) -> usize {
     level(entry) + entry.depth(folder)
 }
+
+#[cfg(test)]
+#[path = "left/tests/folder_path.rs"]
+mod folder_path_tests;
 
 #[cfg(test)]
 mod tests {

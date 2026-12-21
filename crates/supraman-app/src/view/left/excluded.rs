@@ -1,6 +1,6 @@
-use gpui::{AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, div, prelude::*, px};
 
-use super::{REPO_ROW, disclosure, folder_level, grid, icon_slot, secondary, tree_label};
+use super::{REPO_ROW, disclosure, folder_label, folder_level, grid, icon_slot, secondary};
 use crate::fleet::{EntryNode, FolderNode};
 use crate::view::FleetView;
 use crate::view::menu::MenuTarget;
@@ -34,7 +34,7 @@ impl FleetView {
                     .opacity(OPACITY)
                     .child(disclosure(None, secondary(cx)))
                     .child(icon_slot(&self.hits, &tree_key, Some(icon.slotted(grid::ICON, secondary(cx)).into_any_element())))
-                    .child(tree_label(&self.hits, &tree_key, div().flex_none().whitespace_nowrap().child(SharedString::from(folder.name.clone())))),
+                    .child(folder_label(&self.hits, &tree_key, folder)),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_menu(MenuTarget::Folder(menu_key.clone()), Some(format!("excluded-row-{menu_key}")), window.mouse_position(), cx);
