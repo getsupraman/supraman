@@ -14,24 +14,24 @@ use crate::tokens::{self, Text};
 /// A header's look: `Caption` the Git ref panel's (small, semibold, muted, the count as muted words), `Title` the
 /// sidebar's (body text, bold, the count a `badge`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Look {
+pub enum HeaderLook {
     #[default]
     Caption,
     Title,
 }
 
-impl Look {
+impl HeaderLook {
     fn text(self) -> Text {
         match self {
-            Look::Caption => tokens::text::SMALL,
-            Look::Title => tokens::text::TITLE,
+            HeaderLook::Caption => tokens::text::SMALL,
+            HeaderLook::Title => tokens::text::TITLE,
         }
     }
 
     fn icon(self) -> f32 {
         match self {
-            Look::Caption => tokens::icon::S,
-            Look::Title => tokens::icon::M,
+            HeaderLook::Caption => tokens::icon::S,
+            HeaderLook::Title => tokens::icon::M,
         }
     }
 }
@@ -49,7 +49,7 @@ pub struct SectionHeader {
     open: Option<bool>,
     count: Option<SharedString>,
     count_key: Option<String>,
-    look: Look,
+    look: HeaderLook,
     reveal: Option<AnyElement>,
     actions: Vec<AnyElement>,
     height: Pixels,
@@ -68,7 +68,7 @@ impl SectionHeader {
             open: None,
             count: None,
             count_key: None,
-            look: Look::default(),
+            look: HeaderLook::default(),
             reveal: None,
             actions: Vec::new(),
             height: tokens::bar::HEADER,
@@ -101,7 +101,7 @@ impl SectionHeader {
         self
     }
 
-    pub fn look(mut self, look: Look) -> Self {
+    pub fn look(mut self, look: HeaderLook) -> Self {
         self.look = look;
         self
     }
@@ -147,8 +147,8 @@ impl SectionHeader {
         let title = Label::new(self.title.clone()).mark_if(mark).gap(tokens::space::M).size(self.look.text());
         let line = div().flex().items_center().gap_1p5().w_full().min_w_0();
         match self.look {
-            Look::Caption => line.child(title.color(muted).font_weight(FontWeight::SEMIBOLD).flex_1()).child(self.counted(cx)),
-            Look::Title => line.child(title.font_weight(FontWeight::BOLD).flex_none()).children(self.count.take().map(|n| badge::words(n, cx))).child(div().flex_1()).children(self.revealed()),
+            HeaderLook::Caption => line.child(title.color(muted).font_weight(FontWeight::SEMIBOLD).flex_1()).child(self.counted(cx)),
+            HeaderLook::Title => line.child(title.font_weight(FontWeight::BOLD).flex_none()).children(self.count.take().map(|n| badge::words(n, cx))).child(div().flex_1()).children(self.revealed()),
         }
     }
 

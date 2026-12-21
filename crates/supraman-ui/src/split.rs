@@ -9,7 +9,7 @@ use crate::hit::{HitTargets, hit_target};
 use crate::tokens;
 
 pub mod header;
-pub use header::{Look, SectionHeader};
+pub use header::{HeaderLook, SectionHeader};
 
 /// A divider's grab strip, across it, and where it starts before the divider's line.
 const GRIP: Pixels = px(7.);

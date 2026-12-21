@@ -186,7 +186,7 @@ One mechanic, three uses:
   side's share (0..1, the default a share too), so it keeps its proportions as the window resizes, the mins in px.
   A `Stack` is a column of panes whose borders trade height between the open neighbours; each pane's header
   is a `split::SectionHeader` (chevron, icon and title, count, a hover action in the count's place, actions
-  after it; `Look::Caption` the ref panel's, `Look::Title` the sidebar's bold title and `badge`; `heading` its
+  after it; `HeaderLook::Caption` the ref panel's, `HeaderLook::Title` the sidebar's bold title and `badge`; `heading` its
   line alone, for a card over the pane). `render_fitted` takes each pane's `Fit`: `min` in place of the stack's,
   `fit` its content's height with its header, which it never grows past, a drag included, its spare room
   going to the open panes beside it.
