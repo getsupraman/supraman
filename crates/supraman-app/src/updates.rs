@@ -99,7 +99,7 @@ pub enum Stage {
 
 /// What [`updates::prepare`] gave, `None` when [`updates::prepare_if_on`] declined.
 type Prepared = Option<Result<Ready, String>>;
-pub type Job = Shared<Task<Prepared>>;
+type Job = Shared<Task<Prepared>>;
 
 fn mb(bytes: u64) -> String {
     let mb = bytes as f64 / 1_000_000.0;
