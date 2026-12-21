@@ -24,6 +24,8 @@ const HEADER: Pixels = px(TOP_ROW);
 const PANEL_MIN: f32 = 3.;
 /// The Folders panel's least height in headers: its own, the search box and a few rows.
 pub(super) const FOLDERS_MIN: f32 = 6.;
+/// The shares of a layout never dragged: Folders three to the Inbox's and Open Tabs' one each.
+const SHARES: [f32; 3] = [1., 1., 3.];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::view) enum Panel {
@@ -58,12 +60,12 @@ impl Panel {
     }
 }
 
-/// The panels' heights by [`Panel`] (zero an even share), the Inbox's and Folders' folds (Open Tabs' is the sidebar's
+/// The panels' heights by [`Panel`] (zero an even share; `None` until dragged, [`SHARES`]), the Inbox's and Folders' folds (Open Tabs' is the sidebar's
 /// `collapsed` [`open_tabs::KEY`], which Collapse all folds), the content heights the capped panels last painted, and
 /// the newest layout on its way to `settings.toml`.
 #[derive(Default)]
 pub struct LeftPanels {
-    heights: [Pixels; 3],
+    heights: Option<[Pixels; 3]>,
     folded: [bool; 3],
     stack: StackState,
     content: [Rc<Cell<Option<Pixels>>>; 3],
@@ -77,8 +79,7 @@ impl LeftPanels {
         if self.touched {
             return;
         }
-        let saved = window.left_panels.clone().unwrap_or_default();
-        self.heights = std::array::from_fn(|i| px(saved.get(i).copied().unwrap_or(0) as f32));
+        self.heights = window.left_panels.as_ref().map(|saved| std::array::from_fn(|i| px(saved.get(i).copied().unwrap_or(0) as f32)));
         let folded = window.left_folded.clone().unwrap_or_default();
         for panel in Panel::ALL {
             let fold = folded.iter().any(|name| name == panel.name());
@@ -90,11 +91,11 @@ impl LeftPanels {
         }
     }
 
-    /// The `[window]` keys of this layout: none while every height is an even share or nothing is folded.
+    /// The `[window]` keys of this layout: none while never dragged or nothing is folded.
     fn saved(&self, collapsed: &std::collections::HashSet<String>) -> (Option<Vec<u32>>, Option<Vec<String>>) {
-        let heights: Vec<u32> = self.heights.iter().map(|h| f32::from(*h).round().max(0.) as u32).collect();
+        let heights = self.heights.map(|heights| heights.iter().map(|h| f32::from(*h).round().max(0.) as u32).collect());
         let folded: Vec<String> = Panel::ALL.into_iter().filter(|p| self.is_folded(*p, collapsed)).map(|p| p.name().to_string()).collect();
-        (heights.iter().any(|h| *h > 0).then_some(heights), (!folded.is_empty()).then_some(folded))
+        (heights, (!folded.is_empty()).then_some(folded))
     }
 
     pub(in crate::view) fn is_folded(&self, panel: Panel, collapsed: &std::collections::HashSet<String>) -> bool {
@@ -102,6 +103,11 @@ impl LeftPanels {
             Panel::OpenTabs => collapsed.contains(open_tabs::KEY),
             _ => self.folded[panel.at()],
         }
+    }
+
+    /// Each panel's height as the stack weighs it.
+    fn weights(&self) -> [Pixels; 3] {
+        self.heights.unwrap_or(SHARES.map(|share| HEADER * share))
     }
 
     /// A capped panel's whole height: its header and the content it last painted, `None` until painted.
@@ -129,7 +135,7 @@ impl FleetView {
     pub(super) fn render_panels(&mut self, tree: &Rc<fleet::Tree>, cx: &mut Context<Self>) -> AnyElement {
         let shown: Vec<Shown> = [self.inbox_panel(cx), self.open_tabs_panel(cx), Some(self.folders_panel(tree, cx))].into_iter().flatten().collect();
         let panels = self.sidebar.panels.read(cx);
-        let heights = panels.heights;
+        let heights = panels.weights();
         let stack_state = panels.stack.clone();
         let order: Vec<Panel> = shown.iter().map(|s| s.panel).collect();
         let panes = shown.into_iter().map(|s| (Pane { header: s.header, body: s.body, height: heights[s.panel.at()] }, s.fit)).collect();
@@ -143,8 +149,9 @@ impl FleetView {
 
     fn resize_panels(&mut self, order: &[Panel], heights: &[Pixels], cx: &mut Context<Self>) {
         self.sidebar.panels.update(cx, |panels, _| {
+            let kept = panels.heights.get_or_insert([Pixels::ZERO; 3]);
             for (panel, height) in order.iter().zip(heights) {
-                panels.heights[panel.at()] = *height;
+                kept[panel.at()] = *height;
             }
             panels.touched = true;
         });

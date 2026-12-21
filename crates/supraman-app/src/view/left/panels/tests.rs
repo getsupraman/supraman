@@ -45,7 +45,7 @@ fn tabs(view: &Entity<FleetView>, n: usize, cx: &mut VisualTestContext) -> Vec<u
     ids
 }
 
-fn heights(view: &Entity<FleetView>, cx: &mut VisualTestContext) -> [Pixels; 3] {
+fn heights(view: &Entity<FleetView>, cx: &mut VisualTestContext) -> Option<[Pixels; 3]> {
     view.read_with(cx, |v, cx| v.sidebar.panels.read(cx).heights)
 }
 
@@ -87,6 +87,16 @@ fn a_short_inbox_is_held_at_its_content(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_long_inbox_takes_a_quarter_until_a_border_is_dragged(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    inbox(&view, 12, cx);
+    let inbox = bounds(&view, "inbox-row", cx).size.height + bounds(&view, "inbox-area", cx).size.height;
+    let folders = bounds(&view, "folders-row", cx).size.height + bounds(&view, "search-box", cx).size.height + bounds(&view, "tree-area", cx).size.height;
+    let share = inbox / (inbox + folders);
+    assert!((share - 0.25).abs() < 0.02, "Folders three shares to the Inbox's one: Inbox {inbox:?}, Folders {folders:?}");
+}
+
+#[gpui::test]
 fn a_dragged_border_trades_height_and_the_layout_survives_a_save_and_reload(cx: &mut TestAppContext) {
     let (view, cx) = window(cx);
     let home = tempfile::tempdir().expect("a temp home");
@@ -100,7 +110,7 @@ fn a_dragged_border_trades_height_and_the_layout_survives_a_save_and_reload(cx: 
     let tree_after = bounds(&view, "tree-area", cx).size.height;
     assert!((tabs_before - tabs_after - px(40.)).abs() < px(2.), "Open Tabs gives 40 px: {tabs_before:?} → {tabs_after:?}");
     assert!((tree_after - tree_before - px(40.)).abs() < px(2.), "and Folders takes them: {tree_before:?} → {tree_after:?}");
-    let dragged = heights(&view, cx);
+    let dragged = heights(&view, cx).expect("a drag sets the heights");
     assert!(dragged[Panel::OpenTabs.at()] > px(0.) && dragged[Panel::Folders.at()] > px(0.), "{dragged:?}");
     click(&view, "inbox-row", cx);
 
@@ -111,8 +121,9 @@ fn a_dragged_border_trades_height_and_the_layout_survives_a_save_and_reload(cx: 
     let mut collapsed = Default::default();
     let mut reloaded = LeftPanels::default();
     reloaded.restore(&saved, &mut collapsed);
-    for (kept, back) in dragged.iter().zip(reloaded.heights) {
-        assert!((*kept - back).abs() <= px(0.5), "heights back: {dragged:?} → {:?}", reloaded.heights);
+    let back = reloaded.heights.expect("the heights are back");
+    for (kept, back) in dragged.iter().zip(back) {
+        assert!((*kept - back).abs() <= px(0.5), "heights back: {dragged:?} → {back:?}");
     }
     assert!(reloaded.is_folded(Panel::Inbox, &collapsed) && !reloaded.is_folded(Panel::OpenTabs, &collapsed) && !reloaded.is_folded(Panel::Folders, &collapsed), "{saved:?}");
 
@@ -122,7 +133,7 @@ fn a_dragged_border_trades_height_and_the_layout_survives_a_save_and_reload(cx: 
         cx.simulate_event(gpui::MouseUpEvent { position: border, button: MouseButton::Left, modifiers: Modifiers::none(), click_count: count });
     }
     draw(&view, cx);
-    assert_eq!(heights(&view, cx), [px(0.); 3], "a double-click shares the room evenly");
+    assert_eq!(heights(&view, cx), Some([px(0.); 3]), "a double-click shares the room evenly");
 }
 
 #[gpui::test]
