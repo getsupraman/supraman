@@ -129,6 +129,7 @@ impl FleetView {
             expanded: Some(&all),
             own_names: &own_names,
             own_prefix: self.own_prefix.as_deref(),
+            hosted: Some(&self.lifecycle.hosted),
         };
         crate::fleet::build(&self.listed.entries, &self.sessions, now_ms(), true, &sup)
     }

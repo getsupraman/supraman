@@ -62,6 +62,10 @@ pub struct SessionRow {
     pub closed: bool,
     /// `""`, or `@<folder key>` under every row of a path listed before: the end of the row's keys.
     pub scope: String,
+    /// Supraman started it for a tab in claude's background host ([`crate::hosted`]): interactive, whatever its kind.
+    pub hosted: bool,
+    /// A hosted session Supraman stopped: stopped, not asleep.
+    pub stopped_here: bool,
 }
 
 impl SessionRow {
@@ -75,6 +79,8 @@ impl SessionRow {
             starred: false,
             closed: false,
             scope: String::new(),
+            hosted: false,
+            stopped_here: false,
         }
     }
 }
@@ -170,6 +176,7 @@ pub struct TreeInputs<'a> {
     pub own_names: &'a [String],
     /// A selftest's run prefix: its `fm-selftest-<hex>` sessions are this Supraman's own.
     pub own_prefix: Option<&'a str>,
+    pub hosted: Option<&'a crate::hosted::Hosted>,
 }
 
 /// Filled once per poll, off the UI thread, because [`build`] runs on every frame.
@@ -510,6 +517,8 @@ impl<'a> Build<'a> {
         SessionRow {
             foreign: is_foreign(&session.name, self.sup.own_names, self.sup.own_prefix),
             starred: self.starred(&session.session_id),
+            hosted: self.sup.hosted.is_some_and(|h| h.started(&session.session_id)),
+            stopped_here: self.sup.hosted.is_some_and(|h| h.stopped(&session.session_id)),
             hook,
             ..SessionRow::new(session, health)
         }
@@ -517,7 +526,7 @@ impl<'a> Build<'a> {
 
     /// Whether the row shows; a stopped one left out is counted in `hidden`.
     fn keep(&mut self, row: &SessionRow) -> bool {
-        let keep = self.show_stopped || row.health != Health::Stopped || row.starred;
+        let keep = self.show_stopped || row.health != Health::Stopped || row.starred || State::of_row(row) == State::Asleep;
         if !keep {
             self.hidden.insert(row.session.session_id.clone());
         }
@@ -654,6 +663,9 @@ impl<'a> Build<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Live(Activity),
+    /// A session Supraman started in claude's background host and did not stop, that the host does not run now
+    /// (retired idle, or stopped outside Supraman): an attach wakes it.
+    Asleep,
     Interrupted,
     Stopped,
     Closed,
@@ -672,12 +684,16 @@ impl State {
     }
 
     pub fn of_row(row: &SessionRow) -> State {
-        State::of(&row.health, row.closed)
+        match State::of(&row.health, row.closed) {
+            State::Stopped | State::Interrupted if row.hosted && !row.stopped_here => State::Asleep,
+            state => state,
+        }
     }
 
     pub fn word(self) -> &'static str {
         match self {
             State::Live(a) => a.word(),
+            State::Asleep => "asleep",
             State::Interrupted => "interrupted",
             State::Stopped => "stopped",
             State::Closed => "closed",
@@ -691,6 +707,7 @@ impl State {
             State::Live(a) => Mark::Filled(a.color(cx)),
             State::Interrupted => Mark::Ring(status.warning),
             State::Unknown => Mark::Ring(status.hint),
+            State::Asleep => Mark::Ring(status.info),
             State::Stopped | State::Closed => Mark::Ring(colors.text_disabled),
         }
     }
@@ -703,6 +720,8 @@ pub enum Open {
     Shown,
     Attach,
     Resume,
+    /// A sleeping session Supraman started: a bare attach wakes it.
+    Wake,
     Foreign,
     Elsewhere,
     /// The page's session is not in the list Supraman reads now.
@@ -718,6 +737,7 @@ impl Open {
             _ if row.foreign => Self::Foreign,
             Some(id) if active == Some(id) => Self::Shown,
             Some(id) => Self::Tab(id),
+            None if State::of_row(row) == State::Asleep => Self::Wake,
             None if row.attachable => Self::Attach,
             None if resumable => Self::Resume,
             None if is_alive(&row.health) && s.kind != Kind::Background => Self::Elsewhere,
@@ -732,6 +752,7 @@ impl Open {
             Self::Shown => "shown now",
             Self::Attach => "Attach in a new tab",
             Self::Resume => "Resume in a new tab",
+            Self::Wake => "asleep: wake it in a new tab",
             Self::Foreign => "another Supraman session",
             Self::Elsewhere => "runs in another terminal: resuming here would start a second claude on it",
             Self::Unlisted => "not in the sessions Supraman lists now",
@@ -742,13 +763,13 @@ impl Open {
     pub fn icon(self) -> Icon {
         match self {
             Self::Tab(_) | Self::Shown => Icon::Tab,
-            Self::Resume => Icon::Resume,
+            Self::Resume | Self::Wake => Icon::Resume,
             _ => Icon::Attach,
         }
     }
 
     pub fn runs(self) -> bool {
-        matches!(self, Self::Tab(_) | Self::Attach | Self::Resume)
+        matches!(self, Self::Tab(_) | Self::Attach | Self::Resume | Self::Wake)
     }
 
     pub fn opening(self) -> Opening {

@@ -22,7 +22,10 @@ impl FleetView {
         let title = || format!("{place} · {}", fleet::display_name(s));
         match open {
             Open::Tab(id) => self.activate_tab(id, cx),
-            Open::Attach => {
+            Open::Attach | Open::Wake if row.hosted => {
+                self.wake_titled(title(), s, cx);
+            }
+            Open::Attach | Open::Wake => {
                 self.attach_titled(title(), s, cx);
             }
             Open::Resume => {

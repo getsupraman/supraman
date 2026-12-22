@@ -1,10 +1,14 @@
 use std::sync::{Arc, Mutex};
 
 use crate::hand::Hands;
+use crate::hosted::Hosted;
 
-/// The window's [+] hands and the quit that releases their tokens.
+/// The window's [+] hands, the sessions it started in claude's background host, and the quit that releases the rest.
 pub struct Lifecycle {
     pub(super) hands: Option<Arc<Mutex<Hands>>>,
+    pub(super) hosted: Hosted,
+    /// The `claude` that starts, lists, stops and attaches hosted sessions; a selftest's fake host.
+    pub(crate) claude: supraman_claude::Claude,
     /// The last run's hand tokens are released, so a reopened tab's mint is not revoked with them.
     pub(super) hands_ready: bool,
     pub(super) hands_released: bool,
@@ -18,6 +22,8 @@ impl Lifecycle {
         Self {
             hands_ready: hands.is_none(),
             hands,
+            hosted: Hosted::default(),
+            claude: supraman_claude::Claude::default(),
             hands_released: false,
             quit_release: None,
             quitting: false,

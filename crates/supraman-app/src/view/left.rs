@@ -1009,7 +1009,7 @@ impl FleetView {
         let key = match open {
             Open::Tab(_) => "tab-link",
             Open::Attach => "attach",
-            Open::Resume => "resume",
+            Open::Resume | Open::Wake => "resume",
             _ => return None,
         };
         // open in a tab not shown now: a state, so it shows without a hover

@@ -3,6 +3,7 @@ mod dismissed;
 mod elevate;
 mod fleet;
 mod hand;
+mod hosted;
 mod instance;
 mod modal;
 mod keeping;

@@ -57,6 +57,7 @@ mod hand_tab;
 mod left;
 mod left_width;
 mod lifecycle;
+mod hosted_tab;
 mod links;
 mod listed;
 mod listing;
@@ -183,7 +184,7 @@ pub struct FleetView {
     pub sidebar: sidebar::Sidebar,
     pub term_look: term_look::TermLook,
     pub workman_state: workman_state::WorkmanState,
-    lifecycle: lifecycle::Lifecycle,
+    pub(crate) lifecycle: lifecycle::Lifecycle,
     pub polls: polls::Polls,
     pub polled: polled::Polled,
     pub listing: listing::Listing,
@@ -499,6 +500,7 @@ impl FleetView {
             disk: Some(&self.listed.disk),
             own_names: &own_names,
             own_prefix: self.own_prefix.as_deref(),
+            hosted: Some(&self.lifecycle.hosted),
         };
         fleet::build(&self.listed.entries, &self.sessions, now, self.show_stopped, &sup)
     }
@@ -545,6 +547,9 @@ impl FleetView {
 
     fn resume_titled(&mut self, title: String, session: &Session, cx: &mut Context<Self>) -> u64 {
         let sid = &session.session_id;
+        if self.is_hosted(sid) {
+            return self.wake_titled(title, session, cx);
+        }
         if session.kind == supraman_claude::Kind::Background {
             let script = match &self.polled.daemon_hold {
                 Some(why) => held_line(why),
@@ -581,7 +586,7 @@ impl FleetView {
         let shells: Vec<(u64, u32)> = self
             .tabs
             .iter()
-            .filter(|t| matches!(t.kind, TabKind::Shell) && !t.exited)
+            .filter(|t| matches!(t.kind, TabKind::Shell) && !t.exited && t.hosted.is_none())
             .filter_map(|t| Some((t.id, t.terminal.as_ref()?.read(cx).pid()?.as_u32())))
             .collect();
         if shells.is_empty() && self.tabs.iter().all(|t| t.claude.is_none()) {
@@ -595,7 +600,7 @@ impl FleetView {
                 this.saving.tabs_resolving = false;
                 let mut changed = false;
                 let mut unlisted = false;
-                for tab in &mut this.tabs {
+                for tab in this.tabs.iter_mut().filter(|t| t.hosted.is_none()) {
                     let now = found.get(&tab.id).cloned();
                     if tab.claude != now {
                         unlisted |= now.as_ref().is_some_and(|id| !this.sessions.iter().any(|s| &s.session_id == id));
@@ -634,11 +639,7 @@ impl FleetView {
     }
 
     fn attach_titled(&mut self, title: String, session: &Session, cx: &mut Context<Self>) -> u64 {
-        let shell = util::shell::Shell::WithArguments {
-            program: "claude".into(),
-            args: vec!["attach".into(), session.id.clone()],
-            title_override: None,
-        };
+        let shell = crate::hosted::attach_shell(&self.lifecycle.claude, &session.id);
         let id = self.push_tab(title, TabKind::Attach { session_id: session.id.clone() }, Some(session.cwd.clone()), cx);
         self.start_terminal(id, shell, Some(session.cwd.clone()), cx);
         if let Some(tab) = self.tab_mut(id) {
@@ -790,7 +791,7 @@ impl FleetView {
         let Some(tab) = self.tab_mut(id) else {
             return;
         };
-        let attach = matches!(tab.kind, TabKind::Attach { .. });
+        let attach = Self::detaches(tab);
         let started = tab.terminal.is_some();
         if !attach || tab.exited || (!started && tab.error.is_some()) {
             self.remove_tab(id, cx);
@@ -910,12 +911,17 @@ impl FleetView {
     }
 
     pub(crate) fn has_attach_tabs(&self) -> bool {
-        self.tabs.iter().any(|t| matches!(t.kind, TabKind::Attach { .. }))
+        self.tabs.iter().any(Self::detaches)
+    }
+
+    /// A tab that shows a session claude's background host runs: its close detaches.
+    fn detaches(tab: &Tab) -> bool {
+        matches!(tab.kind, TabKind::Attach { .. }) || tab.hosted.is_some()
     }
 
     /// [+] tabs whose claude runs in Supraman's PTY: quitting ends them.
     pub(crate) fn running_hand_tabs(&self) -> usize {
-        self.tabs.iter().filter(|t| t.hand && !t.exited && t.terminal.is_some()).count()
+        self.tabs.iter().filter(|t| t.hand && t.hosted.is_none() && !t.exited && t.terminal.is_some()).count()
     }
 
     pub fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -932,12 +938,7 @@ impl FleetView {
             return false;
         }
         self.lifecycle.quitting = true;
-        let ids: Vec<u64> = self
-            .tabs
-            .iter()
-            .filter(|t| matches!(t.kind, TabKind::Attach { .. }))
-            .map(|t| t.id)
-            .collect();
+        let ids: Vec<u64> = self.tabs.iter().filter(|t| Self::detaches(t)).map(|t| t.id).collect();
         for id in ids {
             self.close_panel(id, cx);
         }

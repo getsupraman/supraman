@@ -101,6 +101,7 @@ pub fn session(f: &SessionFacts, now_ms: i64) -> Vec<Section> {
     session = session.row("Name", fleet::display_name(s)).row(
         "Kind",
         match &s.kind {
+            _ if row.hosted => "interactive".to_string(),
             Kind::Background => "background".to_string(),
             Kind::Interactive => "interactive".to_string(),
             Kind::Other(o) => o.clone(),
@@ -292,6 +293,19 @@ mod tests {
         let lines: Vec<String> = text("x", &sections).lines().map(str::to_string).collect();
         assert!(!lines.iter().any(|l| l.starts_with("Open  ")), "the page's Open button carries the hint: {lines:?}");
         assert!(lines.contains(&"Kind  interactive".to_string()) && lines.contains(&"State  idle".to_string()), "{lines:?}");
+    }
+
+    #[test]
+    fn a_session_supraman_started_for_a_tab_is_interactive_and_asleep_once_the_host_runs_it_no_more() {
+        let lines = |r: &SessionRow| -> Vec<String> { text("x", &session(&facts(r, &OnDisk::default()), NOW)).lines().map(str::to_string).collect() };
+        let mut tab = row(Health::Running);
+        tab.hosted = true;
+        assert!(lines(&tab).contains(&"Kind  interactive".to_string()), "claude says background: {:?}", lines(&tab));
+        assert!(lines(&row(Health::Running)).contains(&"Kind  background".to_string()), "any other background session");
+        tab.health = Health::Stopped;
+        assert!(lines(&tab).contains(&"State  asleep".to_string()), "{:?}", lines(&tab));
+        tab.stopped_here = true;
+        assert!(lines(&tab).contains(&"State  stopped".to_string()), "Supraman stopped it: {:?}", lines(&tab));
     }
 
     #[test]

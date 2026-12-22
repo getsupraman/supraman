@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use supraman_claude::{find_transcript, now_ms};
@@ -122,13 +123,14 @@ impl FleetView {
         let sessions = self.sessions.clone();
         let targets = self.work_targets();
         let claude_dir = self.claude_dir.clone();
+        let hosted = self.lifecycle.hosted.session_ids();
         let planned = cx.background_executor().spawn(async move {
             let settings = Settings::load(&home).unwrap_or_default().sessions;
             if !settings.reopen_tabs {
                 return None;
             }
             let (saved, notice) = saved_tabs::load(&home);
-            let plans = plan_tabs(saved.tabs, &sessions, &targets, claude_dir.as_deref(), settings.resume_tabs_on_click);
+            let plans = plan_tabs(saved.tabs, &sessions, &targets, claude_dir.as_deref(), settings.resume_tabs_on_click, &hosted);
             Some((plans, saved.active, notice))
         });
         cx.spawn(async move |this, cx| {
@@ -184,9 +186,10 @@ impl FleetView {
         let sessions = self.sessions.clone();
         let targets = self.work_targets();
         let claude_dir = self.claude_dir.clone();
+        let hosted = self.lifecycle.hosted.session_ids();
         let planned = cx.background_executor().spawn(async move {
             let resume_on_click = home.as_deref().and_then(|h| Settings::load(h).ok()).unwrap_or_default().sessions.resume_tabs_on_click;
-            plan_tabs(vec![saved], &sessions, &targets, claude_dir.as_deref(), resume_on_click).pop()
+            plan_tabs(vec![saved], &sessions, &targets, claude_dir.as_deref(), resume_on_click, &hosted).pop()
         });
         cx.spawn(async move |this, cx| {
             let Some((title, plan)) = planned.await else { return };
@@ -242,6 +245,7 @@ impl FleetView {
                 let shell = shell.unwrap_or_else(|| self.default_shell().1);
                 self.open_plain(title, Some(cwd), shell, cx)
             }
+            Reopen::Attach { title, session } if self.is_hosted(&session.session_id) => self.wake_titled(title, &session, cx),
             Reopen::Attach { title, session } => self.attach_titled(title, &session, cx),
             Reopen::Resume { title, session } => self.resume_titled(title, &session, cx),
             Reopen::Work { target } => self.open_work(target, cx),
@@ -338,6 +342,7 @@ fn plan_tabs(
     targets: &[Target],
     claude_dir: Option<&Path>,
     resume_on_click: bool,
+    hosted: &HashSet<String>,
 ) -> Vec<(String, Result<Reopen, String>)> {
     let tabs: Vec<SavedTab> = match claude_dir {
         Some(dir) => tabs.into_iter().map(|t| t.followed(|sid| supraman_claude::newest_in(dir, sid))).collect(),
@@ -353,7 +358,8 @@ fn plan_tabs(
         is_file: &|p| p.is_file(),
         has_transcript: &has_transcript,
     };
-    tabs.iter().map(|t| (t.title().to_string(), saved_tabs::plan(t, &world))).collect()
+    let hosted = |sid: &str| hosted.contains(sid);
+    tabs.iter().map(|t| (t.title().to_string(), saved_tabs::plan_hosted(t, &world, &hosted))).collect()
 }
 
 pub(super) fn kind_of(saved: &SavedTab) -> Option<tab_card::Kind> {

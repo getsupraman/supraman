@@ -112,6 +112,20 @@ impl LaunchConfig {
         spec
     }
 
+    /// A [+] tab's `claude --bg`: `env` in its `--settings`, `config` its Workman config, which overrides the user's
+    /// `workman` entry and keeps their other servers (no `--strict-mcp-config`), no permission mode and no prompt.
+    pub fn hand_spec(&self, name: &str, cwd: &Path, env: Vec<(String, String)>, config: Option<&Path>) -> LaunchSpec {
+        let mut spec = LaunchSpec::new(name, cwd, "");
+        spec.permission_mode = String::new();
+        spec.mcp_config = config.map(Path::to_path_buf);
+        spec.plugin_dirs = self.plugin_dirs.clone();
+        if let Some(settings) = self.settings_of(env) {
+            spec.extra_args = vec!["--settings".into(), settings];
+        }
+        spec.extra_args.extend(self.allowed_tools_args());
+        spec
+    }
+
     /// The plugin servers `--strict-mcp-config` would leave out, for `name`'s own config; a miss is logged, not failed.
     pub fn plugin_servers(&self, name: &str) -> Vec<(String, String)> {
         let Some(dir) = &self.claude_dir else {
@@ -159,8 +173,12 @@ impl LaunchConfig {
     }
 
     fn settings_with(&self, name: &str, role: &str, repo: Option<&str>, extra: &[(&str, &str)]) -> Option<String> {
+        self.settings_of(self.session_env(name, role, repo, extra))
+    }
+
+    /// `env` with `sm`'s folder first on its `PATH`, and the worktree isolation, as one `--settings` value.
+    fn settings_of(&self, mut env: Vec<(String, String)>) -> Option<String> {
         let mut settings = serde_json::Map::new();
-        let mut env = self.session_env(name, role, repo, extra);
         if !env.is_empty() {
             env.extend(supraman_core::install::sm_first_path().map(|path| ("PATH".to_string(), path)));
             let env: serde_json::Map<String, serde_json::Value> = env.into_iter().map(|(k, v)| (k, v.into())).collect();

@@ -116,16 +116,36 @@ pub struct ExtrasFrom {
 }
 
 impl ExtrasFrom {
-    /// Blocks: reads `settings.toml` and looks for `sm.exe`.
-    pub fn extras(&self, cwd: &Path, own: Option<&str>, launch: &Launch) -> Extras {
+    /// Blocks: looks for `sm.exe`.
+    pub fn extras_with(&self, config: &LaunchConfig, cwd: &Path, own: Option<&str>, launch: &Launch) -> Extras {
         let name = match launch {
             Launch::Minted { session, .. } => session.clone(),
             _ => own.map(str::to_string).unwrap_or_else(|| plain_name(cwd)),
         };
-        let settings = self.home.as_deref().and_then(|h| supraman_core::Settings::load(h).ok()).unwrap_or_default();
-        let config = crate::upkeep::launch_config(self.home.clone(), Some(&self.plugin_dir), &settings);
-        extras(&config, &self.entries, &self.shown, cwd, &name, supraman_core::install::sm_dir().as_deref())
+        extras(config, &self.entries, &self.shown, cwd, &name, supraman_core::install::sm_dir().as_deref())
     }
+
+    /// Blocks: reads `settings.toml`.
+    pub fn config(&self) -> LaunchConfig {
+        let settings = self.home.as_deref().and_then(|h| supraman_core::Settings::load(h).ok()).unwrap_or_default();
+        crate::upkeep::launch_config(self.home.clone(), Some(&self.plugin_dir), &settings)
+    }
+}
+
+/// A [+] tab's `claude --bg` ([`LaunchConfig::hand_spec`]): what [`Launch::script_with`] passes a PTY claude, its
+/// [`Extras`]' env in `--settings`; `resumes` a claude session moved into the host, `first` its prompt and mode.
+pub fn hosted_spec(config: &LaunchConfig, launch: &Launch, cwd: &Path, extras: &Extras, resumes: Option<&str>, first: Option<(String, &str)>) -> supraman_claude::LaunchSpec {
+    let (name, file) = match launch {
+        Launch::Minted { session: name, config, .. } | Launch::Helped { name, config, .. } => (name.clone(), Some(config.as_path())),
+        Launch::Plain | Launch::Unminted(_) => (plain_name(cwd), None),
+    };
+    let mut spec = config.hand_spec(&name, cwd, extras.env.clone(), file);
+    spec.resume = resumes.map(str::to_string);
+    if let Some((prompt, mode)) = first {
+        spec.prompt = prompt;
+        spec.permission_mode = mode.to_string();
+    }
+    spec
 }
 
 /// `hand-<folder>`: the session name of a [+] session without a token of its own.
@@ -159,6 +179,8 @@ pub struct Hands {
     ending: std::collections::HashSet<String>,
     /// `sm.exe` and the store a hand's token is kept in: its config's `headersHelper` prints it at each connect.
     helper: (PathBuf, Arc<dyn supraman_core::secret::SecretStore>),
+    /// Names whose claude runs in claude's background host ([`crate::hosted`]): no close, quit or start releases them.
+    hosted: std::collections::HashSet<String>,
 }
 
 pub fn restart_notice(n: usize, to: &str) -> Option<String> {
@@ -264,6 +286,22 @@ pub fn end_lapsed(hands: &Mutex<Hands>, absent: &mut supraman_supervisor::Absent
     }
     locked(hands).forgotten(&taken);
     failed
+}
+
+/// `name`'s claude now runs in claude's background host as `claude_session` ([`Hands::hosts`]): never released here, and
+/// its Workman session bound to that claude session outside the lock; what failed.
+pub fn host(hands: &Mutex<Hands>, name: &str, claude_session: &str) -> Option<String> {
+    let (bind, unsaved) = locked(hands).hosts(name, claude_session);
+    let (base, session_id) = bind?;
+    let (auth, minter) = {
+        let h = locked(hands);
+        (h.auth.clone(), h.minter.clone())
+    };
+    let Ok(Some((_, bearer))) = supraman_supervisor::bearer(&auth) else { return unsaved };
+    match minter.bind(&base, &bearer, &session_id, claude_session) {
+        Ok(()) => unsaved,
+        Err(e) => Some(format!("{name}'s Workman session is not bound to its claude session {claude_session}: {e}")),
+    }
 }
 
 /// What a release did under the lock: its notices, and the records taken out for [`revoke_released`].
@@ -453,6 +491,7 @@ impl Hands {
             carried: Default::default(),
             ending: Default::default(),
             helper: (supraman_core::hook_exe().into(), store),
+            hosted: Default::default(),
         };
         (hands, notice)
     }
@@ -483,6 +522,7 @@ impl Hands {
                 self.minted.get(n).is_none()
                     && !self.helped.contains_key(n)
                     && !self.ending.contains(n)
+                    && !self.hosted.contains(n)
                     && !self.sessions.values().any(|s| s == n)
                     && (n == held || !self.picked.contains_key(n))
             })
@@ -694,6 +734,11 @@ impl Hands {
         if self.ending.contains(name) {
             return Released::default();
         }
+        if self.hosted.contains(name) {
+            log::info!("hand {name} kept: its claude runs in claude's background host");
+            self.sessions.remove(name);
+            return Released::default();
+        }
         if self.helped.remove(name).is_some() {
             return Released { notices: self.keeper().forget_unminted(name).into_iter().collect(), taken: Vec::new() };
         }
@@ -730,7 +775,10 @@ impl Hands {
             .filter(|n| self.minted.get(n).is_some_and(|m| m.claude_session_id.as_deref() == Some(claude_session_id)))
             .cloned()
             .collect();
-        names.iter().fold(Released::default(), |done, n| done.and(self.released(n)))
+        names.iter().fold(Released::default(), |done, n| {
+            self.hosted.remove(n);
+            done.and(self.released(n))
+        })
     }
 
     fn released_all(&mut self) -> Released {
@@ -753,6 +801,23 @@ impl Hands {
         self.released_all()
     }
 
+    /// The last run's hosted names, before [`release_last_run`].
+    pub fn set_hosted(&mut self, names: impl IntoIterator<Item = String>) {
+        self.hosted.extend(names);
+    }
+
+    /// `name`'s claude runs in the host as `claude_session`: its record follows it; the Workman session to bind, if minted.
+    fn hosts(&mut self, name: &str, claude_session: &str) -> (Option<(String, String)>, Option<String>) {
+        self.hosted.insert(name.to_string());
+        if let Some(tab) = self.helped.get_mut(name) {
+            tab.claude_session = Some(claude_session.to_string());
+        }
+        let Some(m) = self.minted.get_mut(name) else { return (None, None) };
+        m.claude_session_id = Some(claude_session.to_string());
+        let bind = m.origin.clone().map(|o| (o, m.session_id.clone()));
+        (bind, self.save())
+    }
+
     pub fn elsewhere(&self, origin: &str) -> Vec<(String, Option<String>)> {
         self.minted.elsewhere(origin)
     }
@@ -761,9 +826,9 @@ impl Hands {
         std::mem::take(&mut self.left)
     }
 
-    /// The helped tabs' names, whose token-less configs only their tab ends ([`Keeper::sweep_unminted`]).
+    /// The helped tabs' names and the hosted ones, whose token-less configs only their tab or session ends ([`Keeper::sweep_unminted`]).
     pub fn held(&self) -> Vec<String> {
-        self.helped.keys().cloned().collect()
+        self.helped.keys().chain(&self.hosted).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect()
     }
 
     /// Each record's (name, claude session id), with the keeper that reads their transcripts, for [`Keeper::gone`] outside the lock.
@@ -1208,6 +1273,87 @@ mod tests {
         assert!(!c5.exists());
         let (third, _) = Hands::with(&home, auth.clone(), HttpMinter::default(), a_repo, memory());
         assert!(third.names().is_empty(), "the revoke was saved");
+    }
+
+    #[test]
+    fn a_hosted_hands_token_and_config_outlive_its_tab_the_quit_and_a_restart_and_go_with_its_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, seen, _oauth) = fake_workman(vec![]);
+        let (home, auth) = home_with(dir.path(), Some(&url));
+        let (mut hands, _) = Hands::with(&home, auth.clone(), HttpMinter::default(), a_repo, memory());
+        let Launch::Minted { name, config, .. } = hands.launch(Path::new(r"C:\demo\alpha"), None) else { panic!() };
+        seen.recv_timeout(WAIT).unwrap();
+        let sid = "bbbb0001-0000-4000-8000-000000000001";
+        hands.hosts(&name, sid);
+
+        assert_eq!(hands.release(&name), None, "its tab closes");
+        assert!(hands.release_all().is_empty(), "the quit");
+        assert!(seen.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "no DELETE while its session runs in the host");
+        assert!(config.exists() && hands.names() == [name.clone()]);
+        assert!(hands.held().contains(&name), "no sweep takes its config");
+        let Launch::Minted { name: next, .. } = hands.launch(Path::new(r"C:\demo\alpha"), None) else { panic!() };
+        assert_ne!(next, name, "its name stays taken");
+        seen.recv_timeout(WAIT).unwrap();
+
+        drop(hands);
+        let (mut again, _) = Hands::with(&home, auth.clone(), HttpMinter::default(), a_repo, memory());
+        again.set_hosted([name.clone()]);
+        assert!(again.release_last_run().iter().all(|n| !n.contains(&name)));
+        let mut deleted: Vec<String> = std::iter::from_fn(|| seen.recv_timeout(std::time::Duration::from_millis(300)).ok()).map(|r| r.0).collect();
+        assert!(!deleted.iter().any(|d| d.contains("/h1 ")), "the restart revokes no hosted token: {deleted:?}");
+        assert!(config.exists() && again.names().contains(&name));
+
+        assert!(again.release_session(sid).is_empty(), "its session is deleted");
+        deleted.push(seen.recv_timeout(WAIT).unwrap().0);
+        assert!(deleted.contains(&"DELETE /api/agent-sessions/h1 HTTP/1.1".to_string()), "{deleted:?}");
+        assert!(!config.exists());
+    }
+
+    #[test]
+    fn a_hosted_launch_is_a_hand_tabs_argv_in_the_host_with_its_env_in_settings() {
+        let home = PathBuf::from(r"C:\fm\home");
+        let plugin = PathBuf::from(r"C:\fm\plugins\supraman");
+        let config = crate::upkeep::launch_config(Some(home.clone()), Some(&plugin), &supraman_core::Settings::default());
+        let ws = Entries::new(vec![supraman_core::folders::Entry::Folder(supraman_core::folders::FolderEntry::new(r"C:\demo\Alpha"))]);
+        let cwd = Path::new(r"C:\demo\Alpha");
+        let file = PathBuf::from(r"C:\fm\mcp\workstate-hand-Alpha-1.json");
+        let launch = Launch::Minted { name: "hand-Alpha-1".into(), session: "hand-Alpha-1".into(), config: file.clone(), notice: None, new_session: None };
+        let extras = extras(&config, &ws, &Shown::new(), cwd, "hand-Alpha-1", supraman_core::install::exe_dir().ok().as_deref());
+        let sid = "fc7b0272-bb70-4c4d-bf95-bbf3b3bc81ff";
+
+        let new = hosted_spec(&config, &launch, cwd, &extras, None, None);
+        let resumed = hosted_spec(&config, &launch, cwd, &extras, Some(sid), None);
+        let argv_of = |spec: &supraman_claude::LaunchSpec| -> Vec<String> { spec.argv().iter().map(|a| a.to_string_lossy().into_owned()).collect() };
+        for spec in [&new, &resumed] {
+            let argv = argv_of(spec);
+            assert_eq!(&argv[..3], ["--bg", "--name", "hand-Alpha-1"]);
+            assert_eq!(spec.cwd, cwd);
+            assert!(!argv.iter().any(|a| a == "--strict-mcp-config" || a == "--permission-mode" || a == "--"), "{argv:?}");
+            let at = argv.iter().position(|a| a == "--mcp-config").unwrap();
+            assert_eq!(argv[at + 1], file.display().to_string());
+            for arg in &extras.args {
+                assert!(argv.contains(arg), "the [+] tab's {arg} too: {argv:?}");
+            }
+            let at = argv.iter().position(|a| a == "--settings").unwrap();
+            let settings: serde_json::Value = serde_json::from_str(&argv[at + 1]).unwrap();
+            for (k, v) in &extras.env {
+                assert_eq!(settings["env"][k], serde_json::Value::String(v.clone()), "{k} in --settings");
+            }
+            let path = settings["env"]["PATH"].as_str().unwrap();
+            let sm = extras.path.as_ref().unwrap().display().to_string();
+            assert!(path.starts_with(&format!("{sm};")), "sm first on its PATH as the PTY's: {path}");
+        }
+        assert!(!argv_of(&new).iter().any(|a| a == "--resume"));
+        let argv = argv_of(&resumed);
+        let at = argv.iter().position(|a| a == "--resume").unwrap();
+        assert_eq!(argv[at + 1], sid, "the same claude session");
+
+        let first = hosted_spec(&config, &launch, cwd, &extras, None, Some(("Fix the build".into(), "acceptEdits")));
+        let argv = argv_of(&first);
+        assert_eq!(&argv[argv.len() - 2..], ["--", "Fix the build"]);
+        assert!(argv.windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]));
+        let plain = hosted_spec(&config, &Launch::Plain, cwd, &extras, None, None);
+        assert!(!argv_of(&plain).iter().any(|a| a == "--mcp-config"), "signed out of nothing: the user's own servers");
     }
 
     struct SlowRevokes {

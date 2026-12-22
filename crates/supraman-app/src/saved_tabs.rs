@@ -133,7 +133,14 @@ pub struct World<'a> {
 }
 
 /// How `saved` comes back, or why it does not.
+#[cfg(test)]
 pub fn plan(saved: &SavedTab, world: &World) -> Result<Reopen, String> {
+    plan_hosted(saved, world, &|_| false)
+}
+
+/// [`plan`], where a claude tab whose session `hosted` names ([`crate::hosted`]) and the host lists comes back attached,
+/// awake or asleep.
+pub fn plan_hosted(saved: &SavedTab, world: &World, hosted: &dyn Fn(&str) -> bool) -> Result<Reopen, String> {
     if let Some(cwd) = saved.cwd()
         && !(world.is_dir)(cwd)
     {
@@ -150,12 +157,15 @@ pub fn plan(saved: &SavedTab, world: &World) -> Result<Reopen, String> {
         SavedTab::Dock { panels, layout, focused } => {
             let planned = |p: &SavedTab| match p {
                 SavedTab::Dock { .. } => Err("a dock holds no dock".to_string()),
-                p => plan(p, world),
+                p => plan_hosted(p, world, hosted),
             };
             Ok(Reopen::Dock { panels: panels.iter().map(|p| (p.title().to_string(), planned(p))).collect(), layout: layout.clone(), focused: *focused })
         }
         SavedTab::Claude { title, .. } => {
             let session = saved.session().ok_or_else(|| "it has no conversation to resume".to_string())?;
+            if let Some(listed) = world.sessions.iter().find(|s| s.session_id == session.session_id).filter(|s| hosted(&s.session_id)) {
+                return Ok(Reopen::Attach { title: title.clone(), session: listed.clone() });
+            }
             let live = world.sessions.iter().find(|s| s.session_id == session.session_id && fleet::is_alive(&s.health(world.now)));
             if let Some(live) = live.filter(|s| s.kind == Kind::Background) {
                 return Ok(Reopen::Attach { title: title.clone(), session: live.clone() });
@@ -232,6 +242,31 @@ mod tests {
 
     fn world<'a>(sessions: &'a [Session], targets: &'a [Target], on_click: bool, has: &'a dyn Fn(&str, &Path) -> bool) -> World<'a> {
         World { sessions, now: 1_000_000, targets, resume_on_click: on_click, is_dir: &|p| !p.ends_with("gone"), is_file: &|p| !p.ends_with("gone.exe"), has_transcript: has }
+    }
+
+    #[test]
+    fn a_hosted_claude_tab_comes_back_attached_awake_or_asleep_with_no_transcript() {
+        let claude = SavedTab::Claude { title: "c".into(), cwd: "C:/demo".into(), session_id: Some(SID.into()), name: "hand".into() };
+        let none = |_: &str, _: &Path| false;
+        let hosted = |sid: &str| sid == SID;
+        for listed in [row(SessionState::Working, Some(7)), row(SessionState::Done, None)] {
+            let sessions = [listed.clone()];
+            for on_click in [false, true] {
+                assert_eq!(
+                    plan_hosted(&claude, &world(&sessions, &[], on_click, &none), &hosted),
+                    Ok(Reopen::Attach { title: "c".into(), session: listed.clone() }),
+                    "{:?}",
+                    listed.state
+                );
+            }
+            let docked = SavedTab::Dock { panels: vec![claude.clone()], layout: Layout::Leaf(0), focused: 0 };
+            let Ok(Reopen::Dock { panels, .. }) = plan_hosted(&docked, &world(&sessions, &[], false, &none), &hosted) else { panic!() };
+            assert!(matches!(&panels[0].1, Ok(Reopen::Attach { .. })), "in a dock too");
+        }
+        let gone = plan_hosted(&claude, &world(&[], &[], false, &none), &hosted);
+        assert_eq!(gone, Err("it has no conversation to resume".into()), "the host lists it no more");
+        let not_ours = [row(SessionState::Done, None)];
+        assert!(plan_hosted(&claude, &world(&not_ours, &[], false, &none), &|_| false).is_err(), "only Supraman's are woken");
     }
 
     fn attach(name: &str) -> SavedTab {

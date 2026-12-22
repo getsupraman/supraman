@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use supraman_claude::{Claude, Session};
+use supraman_claude::Session;
 use gpui::{AnyElement, Context, Pixels, Point, Window};
 
 use super::FleetView;
@@ -233,13 +233,16 @@ impl FleetView {
     }
 
     fn stop_session(&mut self, session: Session, cx: &mut Context<Self>) {
-        let id = session.id.clone();
-        let task = cx.background_executor().spawn(async move { Claude::default().stop(&id) });
+        let (id, claude) = (session.id.clone(), self.lifecycle.claude.clone());
+        let task = cx.background_executor().spawn(async move { claude.stop(&id) });
         cx.spawn(async move |this, cx| {
             let done = task.await;
             this.update(cx, |this, cx| {
                 match done {
-                    Ok(_) => this.show_toast(format!("Stopped {} ({}).", session.name, session.id), cx),
+                    Ok(_) => {
+                        this.hosted_stopped(&session.session_id, cx);
+                        this.show_toast(format!("Stopped {} ({}).", session.name, session.id), cx)
+                    }
                     Err(e) => this.action_error = Some(format!("Cannot stop {}: {e}", session.id)),
                 }
                 cx.notify();

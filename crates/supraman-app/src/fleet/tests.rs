@@ -555,3 +555,30 @@ fn a_schedule_shows_under_the_first_row_of_its_folder_at_any_depth_else_under_ot
     assert!(tree.folders().all(|(_, f)| f.sessions.iter().all(|r| !r.session.name.contains("-sched-"))), "no run is placed by its cwd too");
     assert_eq!(tree.rows().count(), list.len(), "every run shows once");
 }
+
+#[test]
+fn a_hosted_session_the_host_runs_no_more_shows_asleep_with_stopped_ones_hidden_and_opens_by_waking() {
+    let mut hosted = crate::hosted::Hosted::default();
+    let started = |id: &str| crate::hosted::Started { id: id.into(), name: "n".into(), hand: None, stopped: false };
+    let _ = hosted.add("aaaa0004-x", started("aaaa0004"));
+    let _ = hosted.add("aaaa0003-x", started("aaaa0003"));
+    let _ = hosted.set_stopped("aaaa0003-x", true);
+    let sup = TreeInputs { hosted: Some(&hosted), ..TreeInputs::default() };
+    let tree = build(&entries(), &sessions(), NOW, false, &sup);
+    let beta = &demo(&tree).folders[1];
+    let done = beta.sessions.iter().find(|r| r.session.name == "done").expect("an asleep session shows with stopped ones hidden");
+    assert_eq!(State::of_row(done), State::Asleep);
+    assert_eq!(State::Asleep.word(), "asleep");
+    assert_eq!(Open::of(done, None, None, true), Open::Wake);
+    assert!(Open::Wake.runs() && Open::Wake.hint().contains("asleep"));
+    assert_eq!(Open::of(done, Some(7), None, true), Open::Tab(7), "its open tab");
+    let gone = beta.sessions.iter().find(|r| r.session.name == "gone");
+    assert!(gone.is_none_or(|r| State::of_row(r) != State::Asleep), "one Supraman stopped is not asleep");
+
+    let shown = build(&entries(), &sessions(), NOW, true, &sup);
+    let gone = demo(&shown).folders[1].sessions.iter().find(|r| r.session.name == "gone").unwrap();
+    assert_eq!(State::of_row(gone), State::Interrupted, "stopped by Supraman: its own state, not asleep");
+    let plain = build(&entries(), &sessions(), NOW, true, &TreeInputs::default());
+    let done = demo(&plain).folders[1].sessions.iter().find(|r| r.session.name == "done").unwrap();
+    assert_eq!(State::of_row(done), State::Stopped, "not Supraman's: stopped");
+}

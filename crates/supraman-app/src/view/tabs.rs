@@ -49,6 +49,8 @@ pub struct Tab {
     pub hand: bool,
     pub workman: Option<String>,
     pub hand_key: Option<String>,
+    /// The attach id of the session claude's background host runs for this [+] tab.
+    pub hosted: Option<String>,
     pub restart_to: Option<String>,
     pub opened_at: i64,
     pub claude: Option<String>,
@@ -116,6 +118,7 @@ impl Tab {
             hand: false,
             workman: None,
             hand_key: None,
+            hosted: None,
             restart_to: None,
             opened_at: now_ms(),
             claude: None,

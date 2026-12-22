@@ -46,14 +46,24 @@ impl FleetView {
     pub(super) fn open_hands(home: &std::path::Path, cx: &mut Context<Self>) -> Arc<Mutex<Hands>> {
         let (hands, notice) = Hands::open(home);
         let hands = Arc::new(Mutex::new(hands));
-        let stale = hands.clone();
+        let (stale, at) = (hands.clone(), home.to_path_buf());
         cx.spawn(async move |this, cx| {
-            let mut notices = cx
+            let (hosted, mut notices) = cx
                 .background_executor()
-                .spawn(async move { crate::hand::release_last_run(&stale) })
+                .spawn(async move {
+                    let (hosted, lost) = crate::hosted::Hosted::load(Some(&at));
+                    stale.lock().unwrap_or_else(|e| e.into_inner()).set_hosted(hosted.hands());
+                    let mut notices: Vec<String> = lost.into_iter().collect();
+                    notices.extend(crate::hand::release_last_run(&stale));
+                    (hosted, notices)
+                })
                 .await;
             notices.extend(notice);
             this.update(cx, |this, cx| {
+                let early = std::mem::replace(&mut this.lifecycle.hosted, hosted);
+                let save = this.lifecycle.hosted.absorb(&early);
+                this.save_off_thread(save, "Cannot save Supraman's background sessions", cx);
+                this.invalidate_tree();
                 this.hand_notices.extend(notices);
                 this.lifecycle.hands_ready = true;
                 this.reopen_tabs(cx);
@@ -166,33 +176,20 @@ impl FleetView {
             tab.session_name = own.clone();
         }
         let (from, hands, at) = (self.extras_from(), self.lifecycle.hands.clone(), cwd.clone());
+        let hosting = self.polled.daemon_hold.is_none().then(|| self.lifecycle.claude.clone());
         let mint = hands.clone();
         let ready = cx.background_executor().spawn(async move {
             let launch = mint.map_or(Launch::Plain, |m| crate::hand::launch_locked(&m, &at, own.as_deref(), resumes.as_deref()));
-            let extras = from.map(|from| from.extras(&at, own.as_deref(), &launch)).unwrap_or_default();
-            (FirstPrompt::apply(first.as_ref(), extras), launch)
+            let Some(from) = from else { return (FirstPrompt::apply(first.as_ref(), Extras::default()), launch, None) };
+            let config = from.config();
+            let extras = from.extras_with(&config, &at, own.as_deref(), &launch);
+            let hosted = hosting.map(|claude| launch_hosted(&claude, &config, &launch, &at, &extras, resumes.as_deref(), first.as_ref()));
+            (FirstPrompt::apply(first.as_ref(), extras), launch, hosted)
         });
         cx.spawn(async move |this, cx| {
-            let (extras, launch) = ready.await;
-            this.update(cx, |this, cx| {
-                if let Launch::Minted { name, new_session, .. } | Launch::Helped { name, new_session, .. } = &launch
-                    && let Some(tab) = this.tab_mut(id)
-                {
-                    tab.hand_key = Some(name.clone());
-                    if new_session.is_some() {
-                        tab.launched_session = new_session.clone();
-                    }
-                }
-                if let Launch::Minted { name, session, notice, .. } = &launch {
-                    this.hand_minted(name, session);
-                    this.hand_notices.extend(notice.clone());
-                }
-                if this.tab(id).is_some() {
-                    let shell = this.claude_shell(&launch, &claude, &extras);
-                    this.start_terminal_env(id, shell, Some(cwd), &extras, cx);
-                }
-            })
-            .ok();
+            let (extras, launch, hosted) = ready.await;
+            let in_host = matches!(hosted, Some(Ok(_)));
+            this.update(cx, |this, cx| this.hand_launched(id, &launch, hosted, (&claude, cwd, &extras), cx)).ok();
             let Some(hands) = hands else { return };
             let (name, notice) = match launch {
                 Launch::Minted { name, .. } => (name, None),
@@ -207,12 +204,41 @@ impl FleetView {
                 })
                 .ok();
             }
-            if !name.is_empty() {
+            if !name.is_empty() && !in_host {
                 Self::release_on_exit(this, id, hands, name, changed, cx).await;
             }
         })
         .detach();
         id
+    }
+
+    /// `launch` is ready: the tab attaches to the host's session, else runs claude in its PTY (`pty`: its claude, cwd and extras).
+    fn hand_launched(&mut self, id: u64, launch: &Launch, hosted: Option<Result<Session, String>>, pty: (&str, PathBuf, &Extras), cx: &mut Context<Self>) {
+        if let Launch::Minted { name, new_session, .. } | Launch::Helped { name, new_session, .. } = launch
+            && let Some(tab) = self.tab_mut(id)
+        {
+            tab.hand_key = Some(name.clone());
+            if new_session.is_some() {
+                tab.launched_session = new_session.clone();
+            }
+        }
+        if let Launch::Minted { name, session, notice, .. } = launch {
+            self.hand_minted(name, session);
+            self.hand_notices.extend(notice.clone());
+        }
+        let (claude, cwd, extras) = pty;
+        match hosted {
+            Some(Ok(session)) => self.hosted_started(id, launch, session, cx),
+            refused => {
+                if let Some(Err(why)) = refused {
+                    self.hand_notices.push(format!("claude's background host did not take the session in {} ({why}): it runs in its tab and ends with Supraman", cwd.display()));
+                }
+                if self.tab(id).is_some() {
+                    let shell = self.claude_shell(launch, claude, extras);
+                    self.start_terminal_env(id, shell, Some(cwd), extras, cx);
+                }
+            }
+        }
     }
 
     /// The tab keyed `name` holds a token of its own, minted as Workman session `session`.
@@ -277,6 +303,27 @@ impl FleetView {
         };
         powershell(self.shell_args.iter().cloned().chain(launch_args).collect())
     }
+}
+
+/// A [+] tab's claude started in claude's background host (blocks); its first prompt's file goes once it is sent.
+fn launch_hosted(
+    claude: &supraman_claude::Claude,
+    config: &supraman_supervisor::LaunchConfig,
+    launch: &Launch,
+    cwd: &std::path::Path,
+    extras: &Extras,
+    resumes: Option<&str>,
+    first: Option<&FirstPrompt>,
+) -> Result<Session, String> {
+    let prompt = match first {
+        Some(f) => Some((std::fs::read_to_string(&f.file).map_err(|e| format!("cannot read its first prompt {}: {e}", f.file.display()))?, f.mode)),
+        None => None,
+    };
+    let session = crate::hosted::launch(claude, crate::hand::hosted_spec(config, launch, cwd, extras, resumes, prompt))?;
+    if let Some(f) = first {
+        std::fs::remove_file(&f.file).ok();
+    }
+    Ok(session)
 }
 
 struct TranscriptsAsk {
