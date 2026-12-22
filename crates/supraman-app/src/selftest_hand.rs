@@ -67,9 +67,10 @@ async fn check(view: &Entity<FleetView>, home: &Path, cx: &mut AsyncWindowContex
     })
     .await?;
     let sid = sid.as_str();
-    if crate::selftest_host::attaches_of(home, &hosted).is_empty() {
-        bail!("the [+] tab never ran `claude attach {hosted}` in the host");
-    }
+    crate::selftest::until_with(cx, WITHIN, &format!("the [+] tab running `claude attach {hosted}` in the host"), |_| {
+        (!crate::selftest_host::attaches_of(home, &hosted).is_empty()).then_some(())
+    })
+    .await?;
     let seen = seen_file(home);
     let deadline = std::time::Instant::now() + WITHIN;
     let text = loop {

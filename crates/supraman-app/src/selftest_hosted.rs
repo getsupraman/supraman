@@ -78,8 +78,11 @@ async fn check(view: &Entity<FleetView>, home: &Path, cx: &mut AsyncWindowContex
         if a.1 != b.1 || a.3 != b.3 {
             bail!("{} came back as {} with worker {} (was {}): not the same session still working", b.2, a.1, a.3, b.3);
         }
-        if attaches_of(home, &b.1).len() <= *n {
-            bail!("{} was not attached again after the restart", b.1);
+        let again = crate::selftest::until_with(cx, WITHIN, &format!("{} attached again after the restart", b.1), |_| (attaches_of(home, &b.1).len() > *n).then_some(())).await;
+        if let Err(e) = again {
+            let screen = view.read_with(cx, |v, cx| v.tab(a.0).and_then(|t| t.terminal.as_ref()).map(|t| t.read(cx).get_content()));
+            let calls: Vec<String> = fake_host::calls(&host(home)).iter().map(|c| c.args.join(" ")).collect();
+            bail!("{e:#}; its tab shows {screen:?}; the host's calls: {calls:?}");
         }
     }
     if calls(home, "--bg") != launches || calls(home, "stop") != stops {

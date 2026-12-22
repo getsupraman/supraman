@@ -136,6 +136,8 @@ pub fn prepare(mode: Mode) -> anyhow::Result<()> {
         return crate::selftest_shots::prepare();
     }
     let (home, cwd, work, fixture) = clear_scratch(mode)?;
+    // Every [+] tab's session runs in a fake background host, never claude's.
+    crate::selftest_host::prepare(&home)?;
     let main = register_group(&home, &cwd, &fixture)?;
     // A closed loopback port as the Workman server, never the real one; the gate's step 1w names its fake instead.
     set_workman(&supraman_workman::closed_base())?;
@@ -162,8 +164,6 @@ fn isolate() -> anyhow::Result<()> {
     supraman_core::paths::set_claude_json_for_selftest(claude_json()).map_err(|e| anyhow!(e))?;
     // Closed sessions are read from a fake claude dir in the scratch home, never the user's.
     crate::view::use_claude_dir(crate::selftest_closed::claude_dir(&home()));
-    // Every [+] tab's session runs in a fake background host, never claude's.
-    crate::selftest_host::prepare(&home())?;
     // A closed loopback port as the releases API, never GitHub; step 7+u serves its own fake.
     unsafe { std::env::set_var(supraman_workman::updates::API_VAR, supraman_workman::closed_base()) };
     Ok(())

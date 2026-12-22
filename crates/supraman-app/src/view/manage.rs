@@ -233,7 +233,8 @@ impl FleetView {
     }
 
     fn stop_session(&mut self, session: Session, cx: &mut Context<Self>) {
-        let (id, claude) = (session.id.clone(), self.lifecycle.claude.clone());
+        let claude = if self.is_hosted(&session.session_id) { self.lifecycle.claude.clone() } else { supraman_claude::Claude::default() };
+        let id = session.id.clone();
         let task = cx.background_executor().spawn(async move { claude.stop(&id) });
         cx.spawn(async move |this, cx| {
             let done = task.await;
