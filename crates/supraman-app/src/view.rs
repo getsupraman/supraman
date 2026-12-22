@@ -639,7 +639,11 @@ impl FleetView {
     }
 
     fn attach_titled(&mut self, title: String, session: &Session, cx: &mut Context<Self>) -> u64 {
-        let shell = crate::hosted::attach_shell(&self.lifecycle.claude, &session.id);
+        let shell = util::shell::Shell::WithArguments {
+            program: "claude".into(),
+            args: vec!["attach".into(), session.id.clone()],
+            title_override: None,
+        };
         let id = self.push_tab(title, TabKind::Attach { session_id: session.id.clone() }, Some(session.cwd.clone()), cx);
         self.start_terminal(id, shell, Some(session.cwd.clone()), cx);
         if let Some(tab) = self.tab_mut(id) {

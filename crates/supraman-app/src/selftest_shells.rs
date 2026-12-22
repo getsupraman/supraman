@@ -92,8 +92,13 @@ async fn check(view: &Entity<FleetView>, home: &Path, cx: &mut AsyncWindowContex
     if is_cmd(&program) || program != powershell {
         bail!("a [+] claude tab under a cmd default started {}, not {}", program.display(), powershell.display());
     }
+    let attach = until(view, cx, WITHIN, "the [+] tab attached to its session in the host", |v| v.tab(hand).and_then(|t| t.hosted.clone())).await?;
+    crate::selftest::until_with(cx, WITHIN, &format!("its PowerShell running the host's `claude attach {attach}`"), |_| {
+        (!crate::selftest_host::attaches_of(home, &attach).is_empty()).then_some(())
+    })
+    .await?;
     Ok(format!(
-        "⌄ listed {} shells, Command Prompt the default; picked it: tab {title:?} in {} showed its prompt and is saved as cmd; + opened {plus_title:?} on cmd; a [+] claude tab started {} (C113)",
+        "⌄ listed {} shells, Command Prompt the default; picked it: tab {title:?} in {} showed its prompt and is saved as cmd; + opened {plus_title:?} on cmd; a [+] claude tab started {} (C113), which ran the host's bare `claude attach {attach}`",
         keys.len(),
         cwd.display(),
         program.display()

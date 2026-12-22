@@ -113,6 +113,7 @@ impl Poller {
             let listed = if crate::selftest_seams::fixtures_only() { Ok(Vec::new()) } else { list_sessions() };
             listed.map_err(|e| e.to_string()).map(|mut rows| {
                 rows.extend(self.injected.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
+                rows.extend(crate::selftest_seams::host_rows());
                 rows
             })
         });

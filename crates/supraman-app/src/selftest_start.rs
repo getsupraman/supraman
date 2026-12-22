@@ -1,7 +1,7 @@
 //! New task… from the group's Task icon: a typed prompt with quotes, `$`, a non-ASCII letter and a new line,
-//! Send, and the argv a stand-in claude got (`supraman.exe --selftest-argv`, a native exe as claude.exe is).
+//! Send, and the `--bg` argv the fake background host got (a native exe as claude.exe is).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
@@ -13,16 +13,10 @@ use crate::view::{FleetView, TabKind};
 
 const WITHIN: Duration = Duration::from_secs(20);
 
-fn argv_file(home: &Path) -> PathBuf {
-    home.join("start-argv.json")
-}
-
 pub(crate) async fn run(view: &Entity<FleetView>, home: &Path, cx: &mut AsyncWindowContext) -> anyhow::Result<String> {
     let before: Vec<u64> = view.read_with(cx, |v, _| v.tabs.iter().map(|t| t.id).collect());
-    let saved = view.read_with(cx, |v, _| v.claude_command.clone());
     let result = check(view, home, cx).await;
     view.update(cx, |v, cx| {
-        v.claude_command = saved;
         let mine: Vec<u64> = v.tabs.iter().map(|t| t.id).filter(|id| !before.contains(id)).collect();
         mine.into_iter().for_each(|id| v.close_tab(id, cx));
         cx.notify();
@@ -30,25 +24,13 @@ pub(crate) async fn run(view: &Entity<FleetView>, home: &Path, cx: &mut AsyncWin
     result
 }
 
-fn fake(view: &Entity<FleetView>, out: &Path, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
-    std::fs::remove_file(out).ok();
-    let exe = std::env::current_exe()?;
-    let quote = |p: &Path| supraman_core::platform::shell::quote(&p.display().to_string());
-    view.update(cx, |v, _| v.claude_command = format!("& {} --selftest-argv {}", quote(&exe), quote(out)));
-    Ok(())
+/// The host's `--bg` launches past the first `skip`, once there is one: the first's argv.
+async fn launched(home: &Path, skip: usize, cx: &mut AsyncWindowContext) -> anyhow::Result<Vec<String>> {
+    crate::selftest::until_with(cx, WITHIN, "the fake host's --bg launch of the task", |_| launches(home).into_iter().nth(skip)).await
 }
 
-async fn recorded(out: &Path, cx: &mut AsyncWindowContext) -> anyhow::Result<Vec<String>> {
-    let deadline = std::time::Instant::now() + WITHIN;
-    loop {
-        if let Some(argv) = std::fs::read_to_string(out).ok().and_then(|t| serde_json::from_str(&t).ok()) {
-            return Ok(argv);
-        }
-        if std::time::Instant::now() > deadline {
-            bail!("the stand-in claude wrote no argv to {} within {} s", out.display(), WITHIN.as_secs());
-        }
-        sleep(cx, Duration::from_millis(100)).await;
-    }
+fn launches(home: &Path) -> Vec<Vec<String>> {
+    supraman_claude::fake_host::calls(&crate::selftest_host::host(home)).into_iter().map(|c| c.args).filter(|a| a.first().is_some_and(|f| f == "--bg")).collect()
 }
 
 /// The page's input, painted focused: only then do typed characters reach it.
@@ -108,23 +90,22 @@ async fn check(view: &Entity<FleetView>, home: &Path, cx: &mut AsyncWindowContex
     if typed.as_deref() != Some(want.as_str()) {
         bail!("the prompt box holds {typed:?} after typing {want:?}");
     }
-    let out = argv_file(home);
-    fake(view, &out, cx)?;
+    let skip = launches(home).len();
     keystroke(cx, "enter", None, Modifiers::default())?;
-    let argv = recorded(&out, cx).await?;
+    let argv = launched(home, skip, cx).await?;
     let (kind_shell, title, cwd) = view.read_with(cx, |v, _| v.tab(tab).map(|t| (matches!(t.kind, TabKind::Shell), t.title.clone(), t.cwd.clone()))).unwrap_or_default();
     if !kind_shell || title != lines[0] || cwd.as_deref() != Some(folder.as_path()) {
         bail!("after Send the tab is shell {kind_shell}, titled {title:?}, in {cwd:?}; expected a session tab titled by the first line in {}", folder.display());
     }
     if argv.last() != Some(&want) || argv.get(argv.len().saturating_sub(2)).map(String::as_str) != Some("--") {
-        bail!("the claude argv ends {:?}, not `--` and the prompt {want:?}", argv.iter().rev().take(2).collect::<Vec<_>>());
+        bail!("the host's --bg argv ends {:?}, not `--` and the prompt {want:?}", argv.iter().rev().take(2).collect::<Vec<_>>());
     }
     let tools = supraman_core::sm_allowed_tools(&plugin);
     if !has_pair(&argv, "--permission-mode", "plan") || !has_pair(&argv, "--plugin-dir", &plugin.display().to_string()) || !argv.windows(tools.len() + 1).any(|w| w[0] == "--allowedTools" && w[1..] == tools[..]) {
-        bail!("the claude argv lacks the mode or the [+] flags: {argv:?}");
+        bail!("the host's --bg argv lacks the mode or the [+] flags: {argv:?}");
     }
     Ok(format!(
-        "New task in {GROUP} at {} mode plan: the session tab `{}` got the typed two-line prompt byte for byte after `--`, with the mode and the [+] flags",
+        "New task in {GROUP} at {} mode plan: the session tab `{}` launched in the fake host with the typed two-line prompt byte for byte after `--`, with the mode and the [+] flags",
         folder.display(),
         lines[0]
     ))

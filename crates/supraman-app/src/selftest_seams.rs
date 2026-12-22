@@ -12,6 +12,19 @@ pub(crate) fn ask_frame() {
     FRAME_ASKED.store(true, Ordering::SeqCst);
 }
 
+/// A selftest's background host whose sessions the poll lists beside claude's.
+#[cfg(feature = "selftest")]
+pub(crate) static HOST_LISTED: std::sync::Mutex<Option<supraman_claude::Claude>> = std::sync::Mutex::new(None);
+
+/// [`HOST_LISTED`]'s sessions (blocks).
+pub(crate) fn host_rows() -> Vec<supraman_claude::Session> {
+    #[cfg(feature = "selftest")]
+    if let Some(claude) = HOST_LISTED.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return claude.list_sessions().unwrap_or_default();
+    }
+    Vec::new()
+}
+
 /// The session list holds the injected rows alone.
 pub(crate) fn fixtures_only() -> bool {
     FIXTURES_ONLY.load(Ordering::SeqCst)

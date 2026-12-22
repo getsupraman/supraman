@@ -38,6 +38,10 @@ mod selftest_git_media;
 #[cfg(feature = "selftest")]
 mod selftest_hand;
 #[cfg(feature = "selftest")]
+mod selftest_host;
+#[cfg(feature = "selftest")]
+mod selftest_hosted;
+#[cfg(feature = "selftest")]
 mod selftest_launch;
 #[cfg(feature = "selftest")]
 mod selftest_left;
@@ -149,14 +153,6 @@ const USAGE: &str =
 fn parse_args() -> (Mode, Option<elevate::Relaunched>) {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // the selftest's stand-in claude (selftest_start.rs): its argv as a JSON array
-    if let ["--selftest-argv", out, rest @ ..] = args.as_slice() {
-        let code = match supraman_core::fs::write_atomic(std::path::Path::new(out), serde_json::to_string(rest).unwrap_or_default().as_bytes()) {
-            Ok(()) => 0,
-            Err(_) => 1,
-        };
-        std::process::exit(code);
-    }
     if let Some(relaunched) = elevate::parse_relaunch(&args) {
         // SAFETY: no other thread exists yet.
         unsafe { std::env::set_var(supraman_core::HOME_VAR, &relaunched.home) };
@@ -244,6 +240,10 @@ const TOOL_SHELL: [&str; 10] = [
 ];
 
 fn main() {
+    #[cfg(feature = "selftest")]
+    if let Some(code) = selftest_host::dispatch() {
+        std::process::exit(if code == std::process::ExitCode::SUCCESS { 0 } else { 1 });
+    }
     supraman_core::timeline::process_start();
     for name in env_scrub(|name| std::env::var(name).ok()) {
         // SAFETY: no other thread exists yet.

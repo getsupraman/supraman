@@ -162,6 +162,8 @@ fn isolate() -> anyhow::Result<()> {
     supraman_core::paths::set_claude_json_for_selftest(claude_json()).map_err(|e| anyhow!(e))?;
     // Closed sessions are read from a fake claude dir in the scratch home, never the user's.
     crate::view::use_claude_dir(crate::selftest_closed::claude_dir(&home()));
+    // Every [+] tab's session runs in a fake background host, never claude's.
+    crate::selftest_host::prepare(&home())?;
     // A closed loopback port as the releases API, never GitHub; step 7+u serves its own fake.
     unsafe { std::env::set_var(supraman_workman::updates::API_VAR, supraman_workman::closed_base()) };
     Ok(())
@@ -438,6 +440,7 @@ pub fn start(mode: Mode, view: Entity<FleetView>, window: &mut Window, cx: &mut 
             view.update(cx, |v, _| {
                 v.own_prefix = Some(own);
                 v.scheduling.registrar = crate::selftest_schedules::registrar();
+                v.lifecycle.claude = crate::selftest_host::claude(&home());
             });
             let result = match mode {
                 Mode::Selftest => gate(&view, cx).await,
@@ -464,7 +467,12 @@ pub fn start(mode: Mode, view: Entity<FleetView>, window: &mut Window, cx: &mut 
             });
             view.update(cx, |v, cx| shells.into_iter().for_each(|id| v.close_tab(id, cx)));
             // Off the UI thread: cleanup blocks on `claude` processes and file deletes.
-            cx.background_executor().spawn(async { cleanup() }).await;
+            cx.background_executor()
+                .spawn(async {
+                    crate::selftest_host::end(&home());
+                    cleanup()
+                })
+                .await;
             cx.update(|_, cx| cx.quit()).ok();
         })
         .detach();
@@ -1063,6 +1071,8 @@ async fn home_steps(view: &Entity<FleetView>, cx: &mut AsyncWindowContext) -> an
 
     let reopened = step("7x", crate::selftest_reopen::run(view, &home(), &session_name()?, cx)).await?;
     println!("step 7x: {reopened}");
+    let hosted = step("7x+", crate::selftest_hosted::run(view, &home(), cx)).await?;
+    println!("step 7x+: {hosted}");
 
     let hand = step("7+", crate::selftest_hand::run(view, &home(), cx)).await?;
     println!("step 7+: {hand}");

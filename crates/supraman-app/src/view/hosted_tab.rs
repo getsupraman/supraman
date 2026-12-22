@@ -54,7 +54,8 @@ impl FleetView {
         tab.claude = Some(session.session_id.clone());
         tab.launched_session = Some(session.session_id.clone());
         tab.session_name = Some(session.name.clone());
-        let shell = crate::hosted::attach_shell(&self.lifecycle.claude, &session.id);
+        let command = crate::hosted::attach_command(&self.lifecycle.claude, &session.id);
+        let shell = super::shells::powershell(vec!["-NoLogo".into(), "-NoProfile".into(), "-Command".into(), command]);
         self.start_terminal(id, shell, Some(session.cwd.clone()), cx);
     }
 

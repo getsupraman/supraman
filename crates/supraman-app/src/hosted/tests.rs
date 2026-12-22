@@ -39,7 +39,5 @@ fn a_session_recorded_before_the_file_was_read_joins_it() {
 #[test]
 fn a_tab_shows_its_hosted_session_by_a_bare_attach() {
     let claude = Claude { program: "C:/fake/claude.exe".into() };
-    let util::shell::Shell::WithArguments { program, args, .. } = attach_shell(&claude, "abcd1234") else { panic!() };
-    assert_eq!(program, "C:/fake/claude.exe");
-    assert_eq!(args, ["attach", "abcd1234"], "no other flag");
+    assert_eq!(attach_command(&claude, "abcd1234"), "& 'C:/fake/claude.exe' 'attach' 'abcd1234'", "no other flag, in PowerShell");
 }

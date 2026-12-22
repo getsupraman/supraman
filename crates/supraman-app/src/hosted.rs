@@ -93,9 +93,11 @@ pub fn launch(claude: &Claude, mut spec: LaunchSpec) -> Result<Session, String> 
     listed.into_iter().next().ok_or_else(|| format!("claude's background host never listed {} within {} s", spec.name, LISTED_WITHIN.as_secs()))
 }
 
-/// What a tab runs to show a hosted session: `claude attach <id>`, nothing else.
-pub fn attach_shell(claude: &Claude, id: &str) -> util::shell::Shell {
-    util::shell::Shell::WithArguments { program: claude.program.to_string_lossy().into_owned(), args: supraman_claude::attach_argv(id), title_override: None }
+/// The PowerShell command a hosted [+] tab runs (C113): `claude attach <id>`, nothing else.
+pub fn attach_command(claude: &Claude, id: &str) -> String {
+    let quote = supraman_core::platform::shell::quote;
+    let argv: Vec<String> = supraman_claude::attach_argv(id).iter().map(|a| quote(a)).collect();
+    format!("& {} {}", quote(&claude.program.to_string_lossy()), argv.join(" "))
 }
 
 #[cfg(test)]

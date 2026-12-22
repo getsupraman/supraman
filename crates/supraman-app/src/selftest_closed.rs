@@ -1,4 +1,4 @@
-//! `--selftest` step 7h: closed sessions read from transcripts on disk by the real poll, painted in the sidebar, starred, and resumed by a double-click that runs a fake claude; one outside every listed folder under Other sessions, folded until opened; FleetView is not buildable in a gpui test.
+//! `--selftest` step 7h: closed sessions read from transcripts on disk by the real poll, painted in the sidebar, starred, and resumed by a double-click into the fake background host; one outside every listed folder under Other sessions, folded until opened; FleetView is not buildable in a gpui test.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -138,26 +138,12 @@ async fn check(view: &Entity<FleetView>, home: &Path, cx: &mut AsyncWindowContex
     if opened != 1 {
         bail!("a double-click on {RECENT}'s row opened {opened} tabs, expected 1");
     }
-    let seen = seen_file(home);
-    let deadline = Instant::now() + WITHIN;
-    let text = loop {
-        let text = std::fs::read_to_string(&seen).unwrap_or_default();
-        if text.lines().count() >= 2 {
-            break text;
-        }
-        if Instant::now() > deadline {
-            bail!("the fake claude never ran (no {} within {} s)", seen.display(), WITHIN.as_secs());
-        }
-        sleep(cx, Duration::from_millis(100)).await;
-    };
-    let mut lines = text.lines();
-    let (args, cwd) = (lines.next().unwrap_or_default().trim(), lines.next().unwrap_or_default().trim());
-    if !args.starts_with(&format!("--resume {RECENT}")) {
-        bail!("the fake claude got `{args}`, not --resume {RECENT}");
-    }
+    let (args, cwd) = crate::selftest_host::launched(home, RECENT, WITHIN, cx).await?;
+    let (args, cwd) = (args.as_str(), cwd.as_str());
+    attached(view, home, RECENT, cx).await?;
     let main = crate::selftest::main_repo_of_gate()?;
-    if !cwd.eq_ignore_ascii_case(main.to_string_lossy().replace('/', "\\").trim_end_matches('\\')) {
-        bail!("the fake claude ran in {cwd}, not the session's cwd {}", main.display());
+    if !cwd.replace('/', "\\").trim_end_matches('\\').eq_ignore_ascii_case(main.to_string_lossy().replace('/', "\\").trim_end_matches('\\')) {
+        bail!("the host launched it in {cwd}, not the session's cwd {}", main.display());
     }
     let minted = args.contains("--mcp-config");
     let other = other_sessions(view, home, cx).await?;
@@ -179,10 +165,20 @@ async fn check(view: &Entity<FleetView>, home: &Path, cx: &mut AsyncWindowContex
     .await?;
     Ok(format!(
         "starred 20-day-old {OLD} shown with stopped hidden {} ms in; {RECENT} only with stopped shown, as \"{RECENT_TITLE}\"; \
-         a double-click on its row resumed it: the fake claude ran `{args}` in {cwd} ({}); {other}; star kept it with stopped hidden; unstar hid it and left starred.json",
+         a double-click on its row resumed it in the fake host as `{args}` in {cwd} ({}), its tab attached; {other}; star kept it with stopped hidden; unstar hid it and left starred.json",
         first.as_millis(),
         if minted { "with its own token config" } else { "plain: no Workman token to mint" }
     ))
+}
+
+/// `session_id`'s tab attached to it in the host by `claude attach <id>`.
+async fn attached(view: &Entity<FleetView>, home: &Path, session_id: &str, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
+    let id = until(view, cx, WITHIN, &format!("{session_id}'s tab attached in the host"), |v| {
+        v.tabs.iter().find(|t| t.claude.as_deref() == Some(session_id)).and_then(|t| t.hosted.clone())
+    })
+    .await?;
+    crate::selftest::until_with(cx, WITHIN, &format!("`claude attach {id}` in the host"), |_| (!crate::selftest_host::attaches_of(home, &id).is_empty()).then_some(())).await?;
+    Ok(())
 }
 
 /// The closed session outside every listed folder: under Other sessions, folded until its row is clicked, then resumed by a double-click.
@@ -207,20 +203,14 @@ async fn other_sessions(view: &Entity<FleetView>, home: &Path, cx: &mut AsyncWin
         (painted(v, &row_key) && painted(v, &format!("session-folder-{UNLISTED}"))).then_some(())
     })
     .await?;
-    let seen = seen_file(home);
-    std::fs::remove_file(&seen)?;
     let tabs = view.read_with(cx, |v, _| v.tabs.len());
     double_click(view, &row_key, cx).await?;
     until(view, cx, WITHIN, "a double-click on its row resumes it in a tab", |v| (v.tabs.len() > tabs).then_some(())).await?;
-    let text = crate::selftest::until_with(cx, WITHIN, "the fake claude resuming it", |_| {
-        std::fs::read_to_string(&seen).ok().filter(|t| t.lines().count() >= 2)
-    })
-    .await?;
-    let mut lines = text.lines();
-    let (args, cwd) = (lines.next().unwrap_or_default().trim().to_string(), lines.next().unwrap_or_default().trim().to_string());
-    if !args.starts_with(&format!("--resume {UNLISTED}")) || !Path::new(&cwd).ends_with(supraman_core::paths::folder_name(&elsewhere(home))) {
-        bail!("the fake claude got `{args}` in {cwd}, not --resume {UNLISTED} in {}", elsewhere(home).display());
+    let (args, cwd) = crate::selftest_host::launched(home, UNLISTED, WITHIN, cx).await?;
+    if !Path::new(&cwd).ends_with(supraman_core::paths::folder_name(&elsewhere(home))) {
+        bail!("the host got `{args}` in {cwd}, not in {}", elsewhere(home).display());
     }
+    attached(view, home, UNLISTED, cx).await?;
     click(view, "unlisted-row", cx).await?;
     until(view, cx, WITHIN, "its row gone once Other sessions is folded again", |v| (!painted(v, &row_key)).then_some(())).await?;
     Ok(format!("{UNLISTED} in {} under Other sessions, folded until clicked, then its row with its folder's name; a double-click resumed it there", elsewhere(home).display()))

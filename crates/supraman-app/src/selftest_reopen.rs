@@ -11,7 +11,7 @@ use crate::{
     fleet,
     saved_tabs::{self, SavedTab, SavedTabs},
     selftest::{GROUP, click, hex6, remove_dir_retrying, sleep, until, until_app, wait_for_tab_terminal},
-    selftest_closed::{RECENT, fake_claude, seen_file},
+    selftest_closed::{RECENT, fake_claude},
     view::{Detach, FleetView, TabKind},
 };
 
@@ -38,8 +38,8 @@ pub(crate) async fn run(view: &Entity<FleetView>, home: &Path, own: &str, cx: &m
 }
 
 /// An attach tab is closed once its `claude attach` runs, so its Ctrl+Z detach is not typed before it reads keys; a failed detach is retried.
-async fn close_all(view: &Entity<FleetView>, unsaved: bool, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
-    let ids: Vec<u64> = view.read_with(cx, |v, _| v.tabs.iter().filter(|t| matches!(t.kind, TabKind::Attach { .. })).map(|t| t.id).collect());
+pub(crate) async fn close_all(view: &Entity<FleetView>, unsaved: bool, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
+    let ids: Vec<u64> = view.read_with(cx, |v, _| v.tabs.iter().filter(|t| matches!(t.kind, TabKind::Attach { .. }) || t.hosted.is_some()).map(|t| t.id).collect());
     for id in ids {
         if let Ok(terminal) = wait_for_tab_terminal(view, id, WITHIN, cx).await {
             let started = Instant::now();
@@ -80,27 +80,21 @@ fn kinds(saved: &SavedTabs) -> Vec<&'static str> {
         .collect()
 }
 
-async fn fake_ran(home: &Path, cx: &mut AsyncWindowContext) -> anyhow::Result<String> {
-    let seen = seen_file(home);
-    let deadline = Instant::now() + WITHIN;
-    loop {
-        let text = std::fs::read_to_string(&seen).unwrap_or_default();
-        if text.lines().count() >= 2 {
-            let args = text.lines().next().unwrap_or_default().trim().to_string();
-            if !args.starts_with(&format!("--resume {RECENT}")) {
-                bail!("the fake claude got `{args}`, not --resume {RECENT}");
-            }
-            return Ok(args);
-        }
-        if Instant::now() > deadline {
-            bail!("the fake claude never ran (no {} within {} s)", seen.display(), WITHIN.as_secs());
-        }
-        sleep(cx, Duration::from_millis(100)).await;
-    }
+/// The claude tab `tab` attached in the fake host more than `attaches` times, by a bare `claude attach <id>`: the first
+/// `--bg` launch resuming {RECENT}, then how many attaches and launches of it the host has had.
+async fn host_ran(view: &Entity<FleetView>, home: &Path, tab: u64, attaches: usize, cx: &mut AsyncWindowContext) -> anyhow::Result<(String, usize, usize)> {
+    let id = until(view, cx, WITHIN, "the claude tab attached in the host", |v| v.tab(tab).and_then(|t| t.hosted.clone())).await?;
+    let now = crate::selftest::until_with(cx, WITHIN, &format!("`claude attach {id}` in the host"), |_| {
+        Some(crate::selftest_host::attaches_of(home, &id).len()).filter(|n| *n > attaches)
+    })
+    .await?;
+    let launches = crate::selftest_host::launches_of(home, RECENT);
+    let first = launches.first().ok_or_else(|| anyhow!("the host never launched {RECENT} with --bg --resume"))?;
+    Ok((first.args.join(" "), now, launches.len()))
 }
 
 /// `gone` is deleted once its shell has closed.
-async fn restart(view: &Entity<FleetView>, home: &Path, expected: usize, gone: Option<&Path>, cx: &mut AsyncWindowContext) -> anyhow::Result<Duration> {
+pub(crate) async fn restart(view: &Entity<FleetView>, home: &Path, expected: usize, gone: Option<&Path>, cx: &mut AsyncWindowContext) -> anyhow::Result<Duration> {
     let on_disk = saved_tabs::load(home).0;
     close_all(view, true, cx).await.context("every tab closed as a quit closes them")?;
     if saved_tabs::load(home).0 != on_disk {
@@ -109,7 +103,6 @@ async fn restart(view: &Entity<FleetView>, home: &Path, expected: usize, gone: O
     if let Some(gone) = gone {
         remove_dir_retrying(gone).context("the doomed tab's folder")?;
     }
-    std::fs::remove_file(seen_file(home)).ok();
     let started = Instant::now();
     view.update(cx, |v, cx| v.restart_tabs(cx));
     until(view, cx, WITHIN, &format!("{expected} tabs reopened"), |v| (v.saving.tabs_restored && v.tabs.len() == expected).then_some(())).await?;
@@ -119,7 +112,7 @@ async fn restart(view: &Entity<FleetView>, home: &Path, expected: usize, gone: O
 async fn check(view: &Entity<FleetView>, home: &Path, own: &str, gone: &Path, cx: &mut AsyncWindowContext) -> anyhow::Result<String> {
     close_all(view, false, cx).await.context("the earlier tabs closed")?;
     std::fs::create_dir_all(gone).context("the folder that goes away")?;
-    std::fs::remove_file(seen_file(home)).ok();
+    let attaches = crate::selftest_host::attaches_of(home, &RECENT[..8]).len();
 
     let live: Session = until(view, cx, WITHIN, &format!("{own} live"), |v| {
         v.sessions.iter().find(|s| s.name == own && fleet::is_alive(&s.health(now_ms()))).cloned()
@@ -143,7 +136,7 @@ async fn check(view: &Entity<FleetView>, home: &Path, own: &str, gone: &Path, cx
     for id in [shell, hand, attach, doomed] {
         wait_for_tab_terminal(view, id, WITHIN, cx).await?;
     }
-    fake_ran(home, cx).await?;
+    let (args, attaches, launches) = host_ran(view, home, hand, attaches, cx).await?;
     let saved = until_app(view, cx, WITHIN, "the five tabs in tabs.json", |v, cx| {
         let now = v.saved_tabs(cx);
         (now.tabs.len() == 5 && saved_tabs::load(home).0 == now).then_some(now)
@@ -177,7 +170,10 @@ async fn check(view: &Entity<FleetView>, home: &Path, own: &str, gone: &Path, cx
     for &id in &ids[1..] {
         wait_for_tab_terminal(view, id, WITHIN, cx).await?;
     }
-    let args = fake_ran(home, cx).await?;
+    let (_, attaches, again) = host_ran(view, home, ids[2], attaches, cx).await?;
+    if again != launches {
+        bail!("the restart launched {RECENT} again ({launches} --bg launches before, {again} after): not a bare attach");
+    }
     let attached = view.read_with(cx, |v, _| v.tab(ids[3]).map(|t| matches!(&t.kind, TabKind::Attach { session_id } if *session_id == live.id)));
     if attached != Some(true) || !view.read_with(cx, |v, _| v.tab(ids[2]).is_some_and(|t| t.hand)) {
         bail!("the reopened attach or claude tab is of another kind");
@@ -202,7 +198,7 @@ async fn check(view: &Entity<FleetView>, home: &Path, own: &str, gone: &Path, cx
         }
     }
     let ran = view.read_with(cx, |v, _| v.tab(placeholder).is_none_or(|t| t.terminal.is_some()));
-    if ran || seen_file(home).exists() {
+    if ran || crate::selftest_host::attaches_of(home, &RECENT[..8]).len() != attaches {
         bail!("the placeholder ran claude before its Resume was clicked");
     }
     if view.read_with(cx, |v, cx| v.saved_tabs(cx)) != expected {
@@ -214,13 +210,16 @@ async fn check(view: &Entity<FleetView>, home: &Path, own: &str, gone: &Path, cx
     })
     .await?;
     wait_for_tab_terminal(view, resumed, WITHIN, cx).await?;
-    fake_ran(home, cx).await?;
+    let (_, _, again) = host_ran(view, home, resumed, attaches, cx).await?;
+    if again != launches {
+        bail!("Resume launched {RECENT} again rather than attaching to it");
+    }
 
     Ok(format!(
         "work, shell, claude ({RECENT}), attach ({}), shell in a folder then deleted, claude active, saved in order; \
-         after a restart 4 came back in {} ms in the same order with the same active tab, the claude resumed (`{args}`), \
-         the attach re-attached and one notice named the dropped tab; with Resume on a click the claude tab was a placeholder \
-         that ran nothing until its Resume, which resumed it in place",
+         after a restart 4 came back in {} ms in the same order with the same active tab, the claude ({RECENT}, launched \
+         once in the fake host as `{args}`) re-attached by a bare `claude attach` with no second launch, the attach re-attached and one notice named the dropped tab; with Resume on a click the claude tab was a placeholder \
+         that ran nothing until its Resume, which attached it in place",
         live.id,
         took.as_millis()
     ))
