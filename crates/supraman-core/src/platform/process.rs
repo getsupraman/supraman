@@ -14,6 +14,22 @@ pub(crate) fn no_window(command: &mut Command) -> &mut Command {
     command
 }
 
+/// `command` started out of the job its caller is in, else (a job that allows no breakaway) as [`no_window`] starts it.
+#[cfg(windows)]
+pub(crate) fn spawn_away(command: &mut Command) -> std::io::Result<Child> {
+    use std::os::windows::process::CommandExt as _;
+    command.creation_flags(CREATE_NO_WINDOW | windows::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB.0);
+    match command.spawn() {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => no_window(command).spawn(),
+        spawned => spawned,
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn spawn_away(command: &mut Command) -> std::io::Result<Child> {
+    command.spawn()
+}
+
 #[cfg(windows)]
 pub(crate) fn suspended(command: &mut Command) -> &mut Command {
     use std::os::windows::process::CommandExt as _;
@@ -101,13 +117,17 @@ pub(crate) struct Job(windows::Win32::Foundation::HANDLE);
 impl Job {
     /// `None` when the job cannot be made or joined, said on stderr; the caller then kills the child alone.
     pub(crate) fn adopt(child: &Child) -> Option<Self> {
+        Self::adopt_with(child, windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    }
+
+    pub(crate) fn adopt_with(child: &Child, limits: windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT) -> Option<Self> {
         use std::os::windows::io::AsRawHandle as _;
         use windows::Win32::Foundation::HANDLE;
-        use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
+        use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
         // SAFETY: the job handle is owned by the returned value; the child's handle outlives the call.
         let made = unsafe {
             CreateJobObjectW(None, windows::core::PCWSTR::null()).map(Job).and_then(|job| {
-                job.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+                job.limit(limits)?;
                 AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle()))?;
                 Ok(job)
             })

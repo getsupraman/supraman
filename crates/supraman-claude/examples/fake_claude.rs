@@ -1,11 +1,15 @@
-//! A stand-in `claude` for `tests/fake_claude.rs`. Appends `cwd`, every argument and `FAKE_SEEN`
-//! to `$FAKE_CLAUDE_LOG` (one per line), then answers like the real CLI per `$FAKE_CLAUDE_MODE`.
+//! A stand-in `claude` for `tests/fake_claude.rs`. With a `fake-host` folder beside it, claude's background host
+//! ([`supraman_claude::fake_host`]); else it appends `cwd`, every argument and `FAKE_SEEN` to `$FAKE_CLAUDE_LOG`
+//! (one per line), then answers like the real CLI per `$FAKE_CLAUDE_MODE`.
 
 use std::io::Write;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(host) = std::env::current_exe().ok().and_then(|me| supraman_claude::fake_host::host_of(&me)) {
+        return supraman_claude::fake_host::run(&host, &args);
+    }
     if let Some(log) = std::env::var_os("FAKE_CLAUDE_LOG") {
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
         writeln!(f, "cwd={}", std::env::current_dir().unwrap().display()).unwrap();

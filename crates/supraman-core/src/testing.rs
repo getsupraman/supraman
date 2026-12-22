@@ -63,3 +63,30 @@ mod tests {
         eventually::<()>(Duration::from_millis(10), "the never", polled(Duration::from_millis(1)), || None);
     }
 }
+
+/// A job that kills what is left in it when dropped and lets a child break away from it: a terminal's or launcher's
+/// job a caller of [`crate::process::run`] may run in.
+#[cfg(windows)]
+pub struct ClosingJob(#[allow(dead_code)] crate::platform::process::Job);
+
+/// `cmd` started inside a [`ClosingJob`] before it runs a thing, so everything it starts is born there.
+#[cfg(windows)]
+pub fn in_closing_job(cmd: &mut std::process::Command) -> std::io::Result<(std::process::Child, ClosingJob)> {
+    use windows::Win32::System::JobObjects::{JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
+    let child = crate::platform::process::suspended(cmd).spawn()?;
+    let job = crate::platform::process::Job::adopt_with(&child, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK).ok_or_else(|| std::io::Error::other("no job"))?;
+    crate::platform::process::resume(&child)?;
+    Ok((child, ClosingJob(job)))
+}
+
+/// This process's console input byte by byte, unechoed: a fake that reads Ctrl+Z as a key, as `claude attach` does.
+#[cfg(windows)]
+pub fn raw_console_input() {
+    use windows::Win32::System::Console::{CONSOLE_MODE, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode};
+    // SAFETY: this process's own input handle, only its mode changed; no console leaves it as it is.
+    unsafe {
+        if let Ok(input) = GetStdHandle(STD_INPUT_HANDLE) {
+            let _ = SetConsoleMode(input, CONSOLE_MODE(0));
+        }
+    }
+}

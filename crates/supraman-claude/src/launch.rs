@@ -59,7 +59,7 @@ impl LaunchSpec {
         Ok(self)
     }
 
-    /// Everything after the program name; the prompt goes after `--`, as the variadic `--mcp-config` would swallow it.
+    /// Everything after the program name; the prompt goes after `--`, as the variadic `--mcp-config` would swallow it; none without one.
     pub fn argv(&self) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec!["--bg".into(), "--name".into(), self.name.clone().into()];
         if let Some(session_id) = &self.resume {
@@ -86,10 +86,17 @@ impl LaunchSpec {
             args.push(dir.clone().into());
         }
         args.extend(self.extra_args.iter().map(OsString::from));
-        args.push("--".into());
-        args.push(self.prompt.clone().into());
+        if !self.prompt.is_empty() {
+            args.push("--".into());
+            args.push(self.prompt.clone().into());
+        }
         args
     }
+}
+
+/// `attach <id>` and nothing else: any flag would start a copy; it wakes a sleeping session with its saved options.
+pub fn attach_argv(id: &str) -> Vec<String> {
+    vec!["attach".into(), id.into()]
 }
 
 /// A fresh v4 uuid for `--session-id`, which `claude --bg` accepts and ignores.
@@ -499,6 +506,9 @@ mod tests {
             ..LaunchSpec::new("n", "C:\\", "hi")
         };
         assert_eq!(strs(&spec.argv()), ["--bg", "--name", "n", "--", "hi"]);
+        let bare = LaunchSpec { permission_mode: String::new(), ..LaunchSpec::new("n", "C:\\", "") };
+        assert_eq!(strs(&bare.argv()), ["--bg", "--name", "n"], "no prompt: no option end");
+        assert_eq!(attach_argv("abcd1234"), ["attach", "abcd1234"]);
         assert_eq!(
             strs(&LaunchSpec::new("n", "C:\\", "hi").argv()),
             ["--bg", "--name", "n", "--permission-mode", "auto", "--", "hi"]

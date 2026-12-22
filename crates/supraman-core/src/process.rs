@@ -46,7 +46,8 @@ pub enum RunError {
 pub enum Kill {
     /// The child and every process it started (a job object on Windows).
     Tree,
-    /// The child alone: for `claude`, whose descendants include the background service every session runs in.
+    /// The child alone, started outside any job its caller is in: for `claude`, whose descendants include the background
+    /// service every session runs in, which must outlive Supraman.
     Child,
 }
 
@@ -166,7 +167,7 @@ fn spawn(cmd: &mut Command, kill: Kill) -> std::io::Result<(Child, Option<Job>)>
     SPAWNED.set(SPAWNED.get() + 1);
     platform::process::keep_own_stdio();
     if kill == Kill::Child {
-        return Ok((no_window(cmd).spawn()?, None));
+        return Ok((platform::process::spawn_away(cmd)?, None));
     }
     let spawned = suspended(cmd).spawn();
     no_window(cmd);

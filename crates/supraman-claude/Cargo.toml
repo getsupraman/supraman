@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 license.workspace = true
 
+[features]
+# `fake_host`: claude's background host stood in for by files, for tests and selftests.
+fake-host = ["supraman-core/test-support"]
+
 [dependencies]
 supraman-core = { path = "../supraman-core" }
 memchr = "2.8.3"
@@ -15,4 +19,6 @@ thiserror = "2.0.12"
 uuid = { version = "1.18.1", features = ["v4"] }
 
 [dev-dependencies]
+supraman-claude = { path = ".", features = ["fake-host"] }
+supraman-core = { path = "../supraman-core", features = ["test-support"] }
 tempfile = "3.27.0"
