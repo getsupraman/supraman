@@ -6996,7 +6996,7 @@ dependencies = [
 
 [[package]]
 name = "pxfm"
-version = "0.1.25"
+version = "0.1.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a3cbdf373972bf78df4d3b518d07003938e2c7d1fb5891e55f9cb6df57009d84"
 dependencies = [
@@ -8287,7 +8287,7 @@ dependencies = [
 
 [[package]]
 name = "sm"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "chrono",
  "serde",
@@ -8457,7 +8457,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stacker"
-version = "0.1.25"
+version = "0.1.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "707f49d46706bacf8a2b00d51dace3f9de527c13eec3778f570c411f89e69967"
 dependencies = [
@@ -8581,7 +8581,7 @@ dependencies = [
 
 [[package]]
 name = "supraman-app"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -8621,7 +8621,7 @@ dependencies = [
 
 [[package]]
 name = "supraman-claude"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "memchr",
  "serde",
@@ -8636,7 +8636,7 @@ dependencies = [
 
 [[package]]
 name = "supraman-core"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -8662,7 +8662,7 @@ dependencies = [
 
 [[package]]
 name = "supraman-editor"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "anyhow",
  "buffer_diff",
@@ -8714,7 +8714,7 @@ dependencies = [
 
 [[package]]
 name = "supraman-git-view"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "collections",
  "futures",
@@ -8736,7 +8736,7 @@ dependencies = [
 
 [[package]]
 name = "supraman-gitman"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "image",
  "serde",
@@ -8750,7 +8750,7 @@ dependencies = [
 
 [[package]]
 name = "supraman-runtime"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "futures",
  "gpui",
@@ -8760,7 +8760,7 @@ dependencies = [
 
 [[package]]
 name = "supraman-supervisor"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "log",
  "serde",
@@ -8775,7 +8775,7 @@ dependencies = [
 
 [[package]]
 name = "supraman-term"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -8801,7 +8801,7 @@ dependencies = [
 
 [[package]]
 name = "supraman-ui"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "futures",
  "gpui",
@@ -8820,7 +8820,7 @@ dependencies = [
 
 [[package]]
 name = "supraman-work-view"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "collections",
  "gpui",
@@ -8839,7 +8839,7 @@ dependencies = [
 
 [[package]]
 name = "supraman-workman"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "async-channel 2.5.0",
  "base64 0.22.1",
@@ -10247,7 +10247,7 @@ checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
 
 [[package]]
 name = "unicode-normalization"
-version = "0.1.25"
+version = "0.1.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5fd4f6878c9cb28d874b009da9e8d183b5abc80117c40bbd187a1fde336be6e8"
 dependencies = [
