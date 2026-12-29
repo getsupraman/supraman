@@ -2,7 +2,7 @@
 // (GPL-3.0-or-later).
 
 use gpui::{Context, Task};
-use parking_lot::{MappedRwLockReadGuard, Mutex, RwLock, RwLockReadGuard};
+use parking_lot::{Mutex, RwLock};
 use std::{
     path::PathBuf,
     sync::Arc,
@@ -12,7 +12,11 @@ use std::{
 #[cfg(target_os = "windows")]
 use windows::Win32::{Foundation::HANDLE, System::Threading::GetProcessId};
 
-use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+#[cfg(windows)]
+use supraman_core::platform::process;
+use sysinfo::Pid;
+#[cfg(unix)]
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::{Event, Terminal};
 
@@ -76,11 +80,88 @@ pub(crate) struct ProcessInfo {
     pub(crate) cwd: PathBuf,
 }
 
-pub(crate) struct PtyProcessInfo {
-    system: RwLock<System>,
+/// The PTY's child and foreground process, as sysinfo reads them.
+#[cfg(unix)]
+struct Processes {
+    system: Mutex<System>,
     refresh_kind: ProcessRefreshKind,
-    pid_getter: ProcessIdGetter,
     last_foreground_pid: Mutex<Option<Pid>>,
+}
+
+#[cfg(unix)]
+impl Processes {
+    fn new(child: Pid) -> Self {
+        // Tasks would keep a `Process` per thread, each pinning an open `/proc/<pid>/task/<tid>/stat` on Linux.
+        let refresh_kind = ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .with_cwd(UpdateKind::Always)
+            .with_exe(UpdateKind::Always)
+            .without_tasks();
+        // Only the child, not every process as `new_with_specifics` would; `kill` needs it before the first refresh.
+        let mut system = System::new();
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[child]), true, refresh_kind);
+        Self {
+            system: Mutex::new(system),
+            refresh_kind,
+            last_foreground_pid: Mutex::new(None),
+        }
+    }
+
+    fn read(&self, pid: Pid, child: Pid) -> Option<ProcessInfo> {
+        let mut system = self.system.lock();
+        // sysinfo never evicts absent pids, so the `System` is rebuilt when the foreground process changes.
+        if self.last_foreground_pid.lock().replace(pid) != Some(pid) {
+            *system = System::new();
+        }
+        let pids = [pid, child];
+        let pids = if pid == child { &pids[..1] } else { &pids[..] };
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(pids), true, self.refresh_kind);
+        let process = system.process(pid)?;
+        Some(ProcessInfo {
+            name: process.name().to_str()?.to_owned(),
+            cwd: process.cwd().map_or(PathBuf::new(), |p| p.to_owned()),
+        })
+    }
+
+    fn kill(&self, child: Pid) -> bool {
+        self.system
+            .lock()
+            .process(child)
+            .is_some_and(|process| process.kill())
+    }
+}
+
+/// The PTY's child, each read a query of that one process: sysinfo snapshots every process on Windows.
+#[cfg(windows)]
+struct Processes {
+    child_started: Option<u64>,
+}
+
+#[cfg(windows)]
+impl Processes {
+    fn new(child: Pid) -> Self {
+        Self {
+            child_started: process::started(child.as_u32()),
+        }
+    }
+
+    fn read(&self, pid: Pid, _child: Pid) -> Option<ProcessInfo> {
+        let image = process::image(pid.as_u32())?;
+        Some(ProcessInfo {
+            name: image.exe,
+            cwd: image.cwd.unwrap_or_default(),
+        })
+    }
+
+    fn kill(&self, child: Pid) -> bool {
+        self.child_started
+            .is_some_and(|started| process::terminate_started(child.as_u32(), started))
+    }
+}
+
+pub(crate) struct PtyProcessInfo {
+    processes: Processes,
+    pid_getter: ProcessIdGetter,
     pub(crate) current: RwLock<Option<ProcessInfo>>,
     task: Mutex<Option<Task<()>>>,
     refreshed_at: Mutex<Option<Instant>>,
@@ -88,57 +169,17 @@ pub(crate) struct PtyProcessInfo {
 
 impl PtyProcessInfo {
     pub fn new(pid_getter: ProcessIdGetter) -> PtyProcessInfo {
-        // Tasks would keep a `Process` per thread, each pinning an open `/proc/<pid>/task/<tid>/stat` on Linux.
-        let process_refresh_kind = ProcessRefreshKind::nothing()
-            .with_cmd(UpdateKind::Always)
-            .with_cwd(UpdateKind::Always)
-            .with_exe(UpdateKind::Always)
-            .without_tasks();
-        // Only the child, not every process as `new_with_specifics` would; `kill_child_process` needs it before the first refresh.
-        let mut system = System::new();
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[pid_getter.fallback_pid()]),
-            true,
-            process_refresh_kind,
-        );
-
         PtyProcessInfo {
-            system: RwLock::new(system),
-            refresh_kind: process_refresh_kind,
+            processes: Processes::new(pid_getter.fallback_pid()),
             pid_getter,
-            last_foreground_pid: Mutex::new(None),
             current: RwLock::new(None),
             task: Mutex::new(None),
             refreshed_at: Mutex::new(None),
         }
     }
 
-    fn refresh(&self) -> Option<MappedRwLockReadGuard<'_, Process>> {
-        let pid = self.pid_getter.pid()?;
-        let fallback_pid = self.pid_getter.fallback_pid();
-        let mut system = self.system.write();
-        // sysinfo never evicts absent pids, so the `System` is rebuilt when the foreground process changes.
-        if self.last_foreground_pid.lock().replace(pid) != Some(pid) {
-            *system = System::new();
-        }
-        let pids = [pid, fallback_pid];
-        let pids = if pid == fallback_pid {
-            &pids[..1]
-        } else {
-            &pids[..]
-        };
-        system.refresh_processes_specifics(ProcessesToUpdate::Some(pids), true, self.refresh_kind);
-        drop(system);
-        RwLockReadGuard::try_map(self.system.read(), |system| system.process(pid)).ok()
-    }
-
-    fn get_child(&self) -> Option<MappedRwLockReadGuard<'_, Process>> {
-        let pid = self.pid_getter.fallback_pid();
-        RwLockReadGuard::try_map(self.system.read(), |system| system.process(pid)).ok()
-    }
-
     pub(crate) fn kill_child_process(&self) -> bool {
-        self.get_child().is_some_and(|process| process.kill())
+        self.processes.kill(self.pid_getter.fallback_pid())
     }
 
     #[cfg(unix)]
@@ -153,13 +194,9 @@ impl PtyProcessInfo {
     }
 
     fn load(&self) -> Option<ProcessInfo> {
-        let process = self.refresh()?;
-        let cwd = process.cwd().map_or(PathBuf::new(), |p| p.to_owned());
-
-        let info = ProcessInfo {
-            name: process.name().to_str()?.to_owned(),
-            cwd,
-        };
+        let info = self
+            .processes
+            .read(self.pid_getter.pid()?, self.pid_getter.fallback_pid())?;
         *self.current.write() = Some(info.clone());
         Some(info)
     }
@@ -222,5 +259,85 @@ impl PtyProcessInfo {
 
     pub fn pid(&self) -> Option<Pid> {
         self.pid_getter.pid()
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use std::path::Path;
+    use std::process::{Child, Stdio};
+    use supraman_core::testing::{eventually, polled};
+
+    /// A `cmd` in this crate's folder that takes commands on its stdin.
+    struct Shell(Child);
+
+    impl Shell {
+        fn start() -> (Self, PtyProcessInfo) {
+            let child = supraman_core::process::command("cmd")
+                .arg("/k")
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .expect("cmd");
+            let getter = ProcessIdGetter::new(child.as_raw_handle() as i32, child.id());
+            (Self(child), PtyProcessInfo::new(getter))
+        }
+    }
+
+    impl Drop for Shell {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn reads(info: &PtyProcessInfo, folder: &Path) {
+        eventually(
+            Duration::from_secs(10),
+            &format!("cmd in {}", folder.display()),
+            polled(Duration::from_millis(5)),
+            || {
+                info.load()
+                    .filter(|now| now.name.eq_ignore_ascii_case("cmd.exe") && now.cwd == folder)
+            },
+        );
+    }
+
+    #[test]
+    fn a_refresh_reads_the_shells_name_and_follows_its_folder_until_it_exits() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (mut shell, info) = Shell::start();
+        reads(&info, folder);
+        writeln!(shell.0.stdin.as_mut().expect("stdin"), "cd src").expect("cd");
+        reads(&info, &folder.join("src"));
+
+        assert!(info.kill_child_process());
+        shell.0.wait().expect("cmd ends");
+        assert!(info.load().is_none(), "exited, its handle still held");
+        assert!(!info.kill_child_process(), "nothing left to kill");
+    }
+
+    /// Timed against one snapshot, so a snapshot any library takes under a refresh fails it.
+    #[test]
+    fn a_refresh_takes_no_snapshot_of_every_process() {
+        let (_shell, info) = Shell::start();
+        let fastest = |run: &dyn Fn() -> bool| {
+            (0..10)
+                .map(|_| {
+                    let start = Instant::now();
+                    assert!(run());
+                    start.elapsed()
+                })
+                .min()
+                .expect("10 runs")
+        };
+        let snapshot = fastest(&|| !process::snapshot().is_empty());
+        let refresh = fastest(&|| info.load().is_some());
+        println!("refresh {refresh:?}, snapshot {snapshot:?}");
+        assert!(refresh * 4 < snapshot, "refresh {refresh:?}, snapshot {snapshot:?}");
     }
 }

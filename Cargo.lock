@@ -8790,6 +8790,7 @@ dependencies = [
  "rand 0.9.4",
  "regex",
  "serde",
+ "supraman-core",
  "sysinfo 0.39.6",
  "thiserror 2.0.21",
  "url",

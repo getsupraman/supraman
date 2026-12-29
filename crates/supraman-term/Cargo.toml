@@ -26,6 +26,7 @@ log = { version = "0.4", default-features = false, features = ["std"] }
 parking_lot = "0.12.1"
 regex = { version = "1.5", default-features = false, features = ["std", "perf"] }
 serde = { version = "1.0", features = ["rc"] }
+supraman-core = { path = "../supraman-core" }
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 thiserror = "2.0.12"
 url = "2.2"
@@ -36,6 +37,7 @@ vte = { version = "0.15.0", features = ["ansi"] }
 # Both from Zed's crates/terminal dev-dependencies.
 gpui = { git = "https://github.com/zed-industries/zed", rev = "03efd49220ba06703d04f9c4732fdf814f9c523c", default-features = false, features = ["test-support"] }
 rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+supraman-core = { path = "../supraman-core", features = ["test-support"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

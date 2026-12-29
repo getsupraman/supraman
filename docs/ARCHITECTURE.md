@@ -27,7 +27,7 @@ Dependencies point down this list only; nothing below depends on anything above 
 - Only `supraman-claude` runs `claude` outside a terminal tab or parses its output; a tab runs `claude` in its PTY (`hand.rs`, `view.rs` `attach`).
 - Only `supraman-workman` talks HTTP to Workman (`supraman-supervisor`'s `mint.rs` uses its `http_agent`). Nothing in Supraman writes Workman items; the MCP tools are the agents' write path (C21).
 - `supraman-supervisor` never polls and never paints: the app's upkeep and `sm` call it.
-- `supraman-core` and `supraman-term` have no Supraman crate dependencies; `supraman-ui` has no `claude` or Workman knowledge.
+- `supraman-core` has no Supraman crate dependencies, `supraman-term` only `supraman-core` (`platform::process`: the PTY child's name, folder and end); `supraman-ui` has no `claude` or Workman knowledge.
 - The OS boundary is `supraman_core::platform::{process, open, locale, fs, paths, desktop, shell, secret, tasks}`: each module the Windows code of one concern, and off Windows a stub that refuses with `platform::NOT_HERE`'s words. No `windows::` call sits outside it but the vendored `supraman-term`, the selftests' `selftest/win.rs` and a test's setup of an OS condition (refactor4/17).
 - `supraman-app`'s default feature `selftest` builds the `--selftest*` modes (`selftest.rs`, `selftest_*.rs`, `selftest/`), their Win32 harness (the `windows` crate) and GitMan's `test-support` for 7g's fixture repo. Without it the app builds no selftest; `selftest_seams.rs` holds the hooks the app's own code keeps either way.
 - `supraman-git-view` knows no session, group or tab: the app hands each `GitView` its `occupancy::Live` and places it in a tab.

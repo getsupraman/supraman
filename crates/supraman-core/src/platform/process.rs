@@ -194,18 +194,26 @@ impl Job {
 /// The start time `pid` runs with; `None` when it does not run or cannot be opened.
 #[cfg(windows)]
 pub fn started(pid: u32) -> Option<u64> {
-    use windows::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
-    use windows::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     // SAFETY: plain Win32 calls on a handle this function opens and closes.
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut code = 0u32;
         let (mut created, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
-        let running = GetExitCodeProcess(handle, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
+        let running = is_running(handle);
         let times = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user).is_ok();
         let _ = CloseHandle(handle);
         (running && times).then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
     }
+}
+
+/// Whether the process of an open handle runs; one that exited stays openable while anyone holds a handle to it.
+#[cfg(windows)]
+fn is_running(process: windows::Win32::Foundation::HANDLE) -> bool {
+    let mut code = 0u32;
+    // SAFETY: a process handle the caller holds open.
+    let read = unsafe { windows::Win32::System::Threading::GetExitCodeProcess(process, &mut code) };
+    read.is_ok() && code == windows::Win32::Foundation::STILL_ACTIVE.0 as u32
 }
 
 /// No start time off Windows: a running pid reads as 0.
@@ -270,6 +278,94 @@ pub fn wait_any_exit(pids: &[u32], timeout: Duration) -> bool {
         std::thread::sleep(Duration::from_millis(100));
     }
     false
+}
+
+/// What one process runs and where ([`image`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    /// The executable's file name, e.g. `cmd.exe`.
+    pub exe: String,
+    /// Its current directory; `None` when its memory cannot be read.
+    pub cwd: Option<std::path::PathBuf>,
+}
+
+/// `pid`'s executable and current directory, asked of that process alone; `None` when it does not run or cannot be opened.
+#[cfg(windows)]
+pub fn image(pid: u32) -> Option<Image> {
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, QueryFullProcessImageNameW,
+    };
+    const MAX_PATH_WIDE: usize = 32_768;
+    let mut path = vec![0u16; MAX_PATH_WIDE];
+    let mut len = path.len() as u32;
+    // SAFETY: plain Win32 calls on a handle `Owned` closes, and a buffer of the length passed.
+    let process = unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid)
+            .or_else(|_| OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid))
+            .ok()?;
+        let process = windows::core::Owned::new(handle);
+        if !is_running(*process) {
+            return None;
+        }
+        QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, windows::core::PWSTR(path.as_mut_ptr()), &mut len).ok()?;
+        process
+    };
+    let path = String::from_utf16_lossy(&path[..len as usize]);
+    let exe = std::path::Path::new(&path).file_name()?.to_string_lossy().into_owned();
+    Some(Image { exe, cwd: current_dir(*process) })
+}
+
+#[cfg(not(windows))]
+pub fn image(_pid: u32) -> Option<Image> {
+    None
+}
+
+/// Another process's current directory, from its PEB; a 32-bit process keeps its own in its 32-bit PEB.
+#[cfg(windows)]
+fn current_dir(process: windows::Win32::Foundation::HANDLE) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+    const BASIC_INFORMATION: u32 = 0;
+    const WOW64_INFORMATION: u32 = 26;
+    let [peb32] = query_information::<1>(process, WOW64_INFORMATION)?;
+    // offsets of PEB.ProcessParameters, of CurrentDirectory.DosPath in it, and a pointer's size
+    let (peb, parameters, dos_path, pointer) = if peb32 == 0 {
+        let [_, peb, ..] = query_information::<6>(process, BASIC_INFORMATION)?;
+        (peb, 0x20, 0x38, 8)
+    } else {
+        (peb32, 0x10, 0x24, 4)
+    };
+    let pointer_at = |at: usize| {
+        let mut bytes = [0u8; 8];
+        read_memory(process, at, &mut bytes[..pointer])?;
+        usize::try_from(u64::from_le_bytes(bytes)).ok()
+    };
+    // a UNICODE_STRING: its length in bytes, then its buffer one pointer in
+    let dos_path = pointer_at(peb.checked_add(parameters)?)?.checked_add(dos_path)?;
+    let mut len = [0u8; 2];
+    read_memory(process, dos_path, &mut len)?;
+    let mut text = vec![0u8; usize::from(u16::from_le_bytes(len))];
+    read_memory(process, pointer_at(dos_path.checked_add(pointer)?)?, &mut text)?;
+    let wide: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    (!wide.is_empty()).then(|| std::ffi::OsString::from_wide(&wide).into())
+}
+
+/// `N` pointer-sized fields of NtQueryInformationProcess's `class`.
+#[cfg(windows)]
+fn query_information<const N: usize>(process: windows::Win32::Foundation::HANDLE, class: u32) -> Option<[usize; N]> {
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(process: *mut std::ffi::c_void, class: u32, out: *mut std::ffi::c_void, len: u32, written: *mut u32) -> i32;
+    }
+    let mut out = [0usize; N];
+    // SAFETY: a process handle the caller holds open, and a buffer of the size passed.
+    let status = unsafe { NtQueryInformationProcess(process.0, class, out.as_mut_ptr().cast(), size_of_val(&out) as u32, std::ptr::null_mut()) };
+    (status >= 0).then_some(out)
+}
+
+#[cfg(windows)]
+fn read_memory(process: windows::Win32::Foundation::HANDLE, at: usize, into: &mut [u8]) -> Option<()> {
+    // SAFETY: `at` is an address in the other process, checked by the call; `into` is of the length passed.
+    unsafe { windows::Win32::System::Diagnostics::Debug::ReadProcessMemory(process, at as *const _, into.as_mut_ptr().cast(), into.len(), None) }.ok()
 }
 
 /// A process as a [`snapshot`] lists it.
@@ -404,5 +500,26 @@ mod tests {
     fn this_process_reads_as_elevated_exactly_when_is_elevated_says_so() {
         assert_eq!(pid_elevated(std::process::id()), Some(is_elevated()));
         assert_eq!(pid_elevated(u32::MAX - 1), None);
+    }
+
+    #[test]
+    fn an_image_is_the_process_asked_for_its_own_folder_in_either_bitness_and_none_once_it_exited() {
+        let root = std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"));
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for system in ["System32", "SysWOW64"] {
+            let cmd = root.join(system).join("cmd.exe");
+            if !cmd.exists() {
+                continue;
+            }
+            let mut child = crate::process::command(&cmd).arg("/k").current_dir(folder).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().expect("cmd");
+            let pid = child.id();
+            let folder_read = crate::testing::wait_until(Duration::from_secs(10), crate::testing::polled(Duration::from_millis(5)), || image(pid).is_some_and(|i| i.cwd.as_deref() == Some(folder)));
+            let read = image(pid);
+            drop(child.stdin.take());
+            child.wait().expect("cmd exits with its input");
+            assert!(folder_read, "{system}: {read:?}");
+            assert!(read.is_some_and(|i| i.exe.eq_ignore_ascii_case("cmd.exe")), "{system}");
+            assert_eq!(image(pid), None, "{system}: exited, its handle still held");
+        }
     }
 }
