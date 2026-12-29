@@ -45,6 +45,8 @@ pub struct Tab {
     pub branch: Option<String>,
     pub find: Option<term::Find>,
     pub program_title: Option<String>,
+    /// What a reopened tab's program had set, shown until this one sets a title.
+    pub restored_title: Option<String>,
     pub session: Option<String>,
     pub hand: bool,
     pub workman: Option<String>,
@@ -114,6 +116,7 @@ impl Tab {
             branch: None,
             find: None,
             program_title: None,
+            restored_title: None,
             session: None,
             hand: false,
             workman: None,
@@ -134,8 +137,20 @@ impl Tab {
         self.watchers.iter().for_each(Nudge::wake);
     }
 
+    /// ConPTY's default title reaches a new terminal as `None`: it leaves the restored one.
+    pub(in crate::view) fn set_program_title(&mut self, title: Option<String>) {
+        if title.is_some() {
+            self.restored_title = None;
+        }
+        self.program_title = title;
+    }
+
+    pub(in crate::view) fn shown_program_title(&self) -> Option<&str> {
+        self.program_title.as_deref().or(self.restored_title.as_deref())
+    }
+
     pub fn label(&self) -> String {
-        let mut title = self.program_title.clone().unwrap_or_else(|| self.title.clone());
+        let mut title = self.shown_program_title().unwrap_or(&self.title).to_string();
         if self.exited {
             title.push_str(" (exited)");
         }

@@ -9,6 +9,35 @@ use supraman_ui::dock::layout::Layout;
 use crate::fleet;
 use crate::work_view::Target;
 
+/// A claude tab's own title, and the one its program last set, which shows until the reopened program sets one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Titles {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_title: Option<String>,
+}
+
+impl Titles {
+    pub fn new(title: String, program_title: Option<&str>) -> Self {
+        Self { title, program_title: program_title.map(at_rest) }
+    }
+}
+
+impl<T: Into<String>> From<T> for Titles {
+    fn from(title: T) -> Self {
+        Self::new(title.into(), None)
+    }
+}
+
+/// claude's title with its idle mark: the working one turns every second, and each turn would write the file.
+fn at_rest(title: &str) -> String {
+    let mut chars = title.chars();
+    match (chars.next(), chars.next()) {
+        (Some(mark), Some(' ')) if !mark.is_alphanumeric() => format!("\u{2733} {}", chars.as_str()),
+        _ => title.to_string(),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SavedTab {
@@ -20,8 +49,21 @@ pub enum SavedTab {
         shell: Option<SavedShell>,
     },
     /// A hand tab; `session_id` is the full uuid of the claude it runs.
-    Claude { title: String, cwd: PathBuf, session_id: Option<String>, name: String },
-    Attach { title: String, cwd: PathBuf, id: String, session_id: Option<String>, name: String },
+    Claude {
+        #[serde(flatten)]
+        title: Titles,
+        cwd: PathBuf,
+        session_id: Option<String>,
+        name: String,
+    },
+    Attach {
+        #[serde(flatten)]
+        title: Titles,
+        cwd: PathBuf,
+        id: String,
+        session_id: Option<String>,
+        name: String,
+    },
     Work { title: String, target: Target },
     Git { title: String, folder: PathBuf },
     /// A tab of two or more panels, its own first; `layout` and `focused` index `panels`.
@@ -46,8 +88,16 @@ impl SavedTab {
 
     pub fn title(&self) -> &str {
         match self {
-            SavedTab::Shell { title, .. } | SavedTab::Claude { title, .. } | SavedTab::Attach { title, .. } | SavedTab::Work { title, .. } | SavedTab::Git { title, .. } => title,
+            SavedTab::Shell { title, .. } | SavedTab::Work { title, .. } | SavedTab::Git { title, .. } => title,
+            SavedTab::Claude { title, .. } | SavedTab::Attach { title, .. } => &title.title,
             SavedTab::Dock { panels, .. } => panels.first().map_or("", SavedTab::title),
+        }
+    }
+
+    pub fn program_title(&self) -> Option<&str> {
+        match self {
+            SavedTab::Claude { title, .. } | SavedTab::Attach { title, .. } => title.program_title.as_deref(),
+            SavedTab::Shell { .. } | SavedTab::Work { .. } | SavedTab::Git { .. } | SavedTab::Dock { .. } => None,
         }
     }
 
@@ -111,8 +161,8 @@ pub fn save(home: &Path, tabs: &SavedTabs) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reopen {
     Shell { title: String, cwd: PathBuf, shell: Option<SavedShell> },
-    Attach { title: String, session: Session },
-    Resume { title: String, session: Session },
+    Attach { title: Titles, session: Session },
+    Resume { title: Titles, session: Session },
     /// A tab with a Resume button; nothing runs until it is clicked.
     Placeholder(SavedTab),
     Work { target: Target },
@@ -410,6 +460,29 @@ mod tests {
         let (bad, notice) = load(home.path());
         assert_eq!(bad, SavedTabs::default());
         assert!(notice.is_some_and(|n| n.contains("tabs.json") && n.ends_with("no tabs are reopened")));
+    }
+
+    #[test]
+    fn a_claude_tabs_program_title_is_kept_and_a_file_without_one_loads() {
+        let old = format!(
+            r#"{{"tabs":[{{"kind":"claude","title":"c","cwd":"C:/b","session_id":"{SID}","name":"hand"}},{{"kind":"attach","title":"a","cwd":"C:/demo","id":"{}","session_id":"{SID}","name":"worker"}}],"active":0}}"#,
+            &SID[..8]
+        );
+        let tabs: SavedTabs = serde_json::from_str(&old).unwrap();
+        assert_eq!(tabs.tabs.iter().map(|t| (t.title(), t.program_title())).collect::<Vec<_>>(), [("c", None), ("a", None)]);
+        assert_eq!(serde_json::to_string(&tabs).unwrap(), old, "a tab whose program set none keeps today's shape");
+
+        let titled = SavedTab::Claude { title: Titles::new("c".into(), Some("\u{2733} supraman")), cwd: "C:/b".into(), session_id: Some(SID.into()), name: "hand".into() };
+        let json = serde_json::to_value(&titled).unwrap();
+        assert_eq!((&json["title"], &json["program_title"]), (&"c".into(), &"\u{2733} supraman".into()), "beside the title an earlier version reads");
+        assert_eq!(serde_json::from_value::<SavedTab>(json).unwrap(), titled);
+    }
+
+    #[test]
+    fn a_program_title_is_kept_with_claudes_idle_mark() {
+        for (set, kept) in [("\u{25D0} fix tray", "\u{2733} fix tray"), ("\u{2733} fix tray", "\u{2733} fix tray"), ("claude", "claude"), ("a plan", "a plan"), ("\u{2733}", "\u{2733}")] {
+            assert_eq!(Titles::new("c".into(), Some(set)).program_title.as_deref(), Some(kept), "{set}");
+        }
     }
 
     #[test]

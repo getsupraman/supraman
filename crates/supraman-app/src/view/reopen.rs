@@ -8,7 +8,7 @@ use gpui::{AnyElement, App, ClickEvent, Context, SharedString, div, prelude::*};
 use theme::ActiveTheme as _;
 
 use super::{FleetView, Tab, TabKind};
-use crate::saved_tabs::{self, Reopen, SavedTab, SavedTabs, World};
+use crate::saved_tabs::{self, Reopen, SavedTab, SavedTabs, Titles, World};
 use crate::work_view::Target;
 use crate::{fleet, tab_card};
 
@@ -72,6 +72,7 @@ impl FleetView {
 
     pub(super) fn saved_tab(&self, tab: &Tab, cx: &App) -> Option<SavedTab> {
         let title = tab.title.clone();
+        let titles = || Titles::new(tab.title.clone(), tab.shown_program_title());
         let named = |sid: &str| self.sessions.iter().chain(&self.listing.closed).find(|s| s.session_id == sid).map(|s| s.name.clone()).filter(|n| !n.is_empty());
         Some(match &tab.kind {
             TabKind::Saved(saved) => saved.clone(),
@@ -81,13 +82,13 @@ impl FleetView {
             TabKind::Shell if tab.hand => {
                 let session_id = tab.claude.clone().or_else(|| tab.launched_session.clone()).map(|sid| self.transcripts.continued.get(&sid).cloned().unwrap_or(sid));
                 let name = session_id.as_deref().and_then(named).or_else(|| tab.session_name.clone()).unwrap_or_default();
-                SavedTab::Claude { title, cwd: tab.cwd.clone()?, session_id, name }
+                SavedTab::Claude { title: titles(), cwd: tab.cwd.clone()?, session_id, name }
             }
             TabKind::Shell => SavedTab::Shell { title, cwd: tab.cwd.clone()?, shell: tab.started.clone() },
             TabKind::Attach { session_id: id } => {
                 let listed = self.sessions.iter().find(|s| &s.id == id);
                 SavedTab::Attach {
-                    title,
+                    title: titles(),
                     cwd: tab.cwd.clone()?,
                     id: id.clone(),
                     session_id: listed.map(|s| s.session_id.clone()).or_else(|| tab.launched_session.clone()),
@@ -245,9 +246,14 @@ impl FleetView {
                 let shell = shell.unwrap_or_else(|| self.default_shell().1);
                 self.open_plain(title, Some(cwd), shell, cx)
             }
-            Reopen::Attach { title, session } if self.is_hosted(&session.session_id) => self.wake_titled(title, &session, cx),
-            Reopen::Attach { title, session } => self.attach_titled(title, &session, cx),
-            Reopen::Resume { title, session } => self.resume_titled(title, &session, cx),
+            Reopen::Attach { title, session } => {
+                let id = if self.is_hosted(&session.session_id) { self.wake_titled(title.title, &session, cx) } else { self.attach_titled(title.title, &session, cx) };
+                self.restore_title(id, title.program_title)
+            }
+            Reopen::Resume { title, session } => {
+                let id = self.resume_titled(title.title, &session, cx);
+                self.restore_title(id, title.program_title)
+            }
             Reopen::Work { target } => self.open_work(target, cx),
             Reopen::Git { title, folder } => self.open_git(folder, title, cx),
             Reopen::Dock { .. } => self.open_entry(reopen, cx).0.unwrap_or_default(),
@@ -257,9 +263,16 @@ impl FleetView {
                 if let Some((tab, s)) = self.tab_mut(id).zip(session) {
                     tab.session = Some(tab_card::session_label(&s.name, &s.session_id));
                 }
-                id
+                self.restore_title(id, saved.program_title().map(String::from))
             }
         }
+    }
+
+    fn restore_title(&mut self, id: u64, program_title: Option<String>) -> u64 {
+        if let Some(tab) = self.tab_mut(id) {
+            tab.restored_title = program_title;
+        }
+        id
     }
 
     /// A placeholder's Resume: in its place, attached when its session runs again by now.
@@ -267,6 +280,7 @@ impl FleetView {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else { return };
         let TabKind::Saved(saved) = &self.tabs[index].kind else { return };
         let (title, Some(session)) = (saved.title().to_string(), saved.session()) else { return };
+        let program_title = saved.program_title().map(String::from);
         let running = self.sessions.iter().find(|s| s.session_id == session.session_id && fleet::is_alive(&s.health(now_ms())));
         let new = match (running, &session.kind) {
             (Some(live), supraman_claude::Kind::Background) => {
@@ -279,6 +293,7 @@ impl FleetView {
             }
             (None, _) => self.resume_titled(title, &session, cx),
         };
+        self.restore_title(new, program_title);
         self.tabs.retain(|t| t.id != id);
         if let Some(from) = self.tabs.iter().position(|t| t.id == new) {
             let last = self.tabs.len() - 1;
@@ -369,3 +384,6 @@ pub(super) fn kind_of(saved: &SavedTab) -> Option<tab_card::Kind> {
         SavedTab::Shell { .. } | SavedTab::Work { .. } | SavedTab::Git { .. } | SavedTab::Dock { .. } => None,
     }
 }
+
+#[cfg(test)]
+mod tests;

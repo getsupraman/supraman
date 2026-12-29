@@ -363,7 +363,7 @@ impl FleetView {
     fn set_program_title(&mut self, id: u64, title: Option<String>, cx: &mut Context<Self>) {
         let Some(tab) = self.tab_mut(id) else { return };
         let before = tab.label();
-        tab.program_title = title;
+        tab.set_program_title(title);
         if tab.label() == before {
             return;
         }
