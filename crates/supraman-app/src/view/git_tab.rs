@@ -31,7 +31,7 @@ impl FleetView {
     pub(super) fn show_git_tabs(&self, cx: &mut Context<Self>) {
         for tab in &self.tabs {
             if let TabKind::Git(view) = &tab.kind {
-                let shown = self.active == Some(self.docks.tab_of(tab.id));
+                let shown = self.is_shown(tab.id);
                 view.update(cx, |v, cx| v.set_shown(shown, cx));
             }
         }

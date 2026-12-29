@@ -355,10 +355,19 @@ impl FleetView {
         term_element::Cursor { focus: focus.clone(), blink: self.term_look.blink.clone() }
     }
 
+    pub(super) fn follow_terminal(id: u64, terminal: &Entity<Terminal>, cx: &mut Context<Self>) {
+        cx.subscribe(terminal, move |this, emitter, event, cx| this.on_terminal_event(id, &emitter, event, cx)).detach();
+    }
+
     /// A tab's terminal's event; the tab's watchers wake on each one acted on.
     pub(super) fn on_terminal_event(&mut self, id: u64, emitter: &Entity<Terminal>, event: &TerminalEvent, cx: &mut Context<Self>) {
         match event {
-            TerminalEvent::Wakeup => cx.notify(),
+            // a hidden terminal's grid syncs in prepaint once its panel is shown
+            TerminalEvent::Wakeup => {
+                if self.is_shown(id) {
+                    cx.notify();
+                }
+            }
             // The foreground process changed (pty_info.rs); the OSC title is BreadcrumbsChanged.
             TerminalEvent::TitleChanged => {
                 self.resolve_tabs(cx);

@@ -6,6 +6,8 @@ use supraman_ui::patterns::details::{self, Section};
 
 use super::area;
 
+mod output;
+
 const PANELS: [(&str, &str); 4] = [("t1", "terminal"), ("t2", "terminal"), ("d1", "details"), ("d2", "details")];
 
 /// Two terminal contents and two details pages side by side, as four panels of a dock, each under its scope.

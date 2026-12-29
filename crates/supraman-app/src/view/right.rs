@@ -12,11 +12,17 @@ impl FleetView {
         self.show_git_tabs(cx);
         let _stall = supraman_runtime::stall::section("render: right");
         let colors = cx.theme().colors().clone();
+        let fleet = cx.weak_entity();
         let headers = self
             .headers()
             .map(|tab| {
                 let title = tab.label();
-                let card = self.tab_card(tab, title.clone());
+                let (fleet, id) = (fleet.clone(), tab.id);
+                let card = move |cx: &App| {
+                    let fleet = fleet.upgrade()?;
+                    let fleet = fleet.read(cx);
+                    Some(fleet.tab_card(fleet.tab(id)?).hover_card())
+                };
                 let clipped = supraman_ui::clipped::clipped_with(format!("tab-title-{}", tab.id), title.clone(), false, false);
                 TabHeader {
                     id: tab.id,
@@ -26,7 +32,7 @@ impl FleetView {
                         _ => clipped.into_any_element(),
                     },
                     title: title.into(),
-                    tooltip: Some(Box::new(hover_card::tooltip(move || card.hover_card()))),
+                    tooltip: Some(Box::new(hover_card::tooltip(move |cx| card(cx).unwrap_or_default()))),
                 }
             })
             .collect();

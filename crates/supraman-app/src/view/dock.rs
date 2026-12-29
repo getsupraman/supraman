@@ -271,6 +271,11 @@ impl FleetView {
         Some(holding.unwrap_or(dock.focused))
     }
 
+    /// Whether `panel` is the active tab or in its dock.
+    pub(super) fn is_shown(&self, panel: u64) -> bool {
+        self.active == Some(self.docks.tab_of(panel))
+    }
+
     /// The active tab's focused panel, as last painted.
     pub(super) fn shown_panel(&self) -> Option<u64> {
         self.active.map(|tab| self.docks.focused(tab))

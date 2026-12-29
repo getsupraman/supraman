@@ -653,7 +653,8 @@ impl FleetView {
         id
     }
 
-    pub(crate) fn tab_card(&self, tab: &Tab, title: String) -> tab_card::Card {
+    /// Walks the listed folders' trees ([`tab_card::place`]): for a card being shown, never a render.
+    pub(crate) fn tab_card(&self, tab: &Tab) -> tab_card::Card {
         let (group, repo) = tab.cwd.as_deref().map(|cwd| tab_card::place(cwd, &self.listed.entries, &self.listed.disk.shown)).unwrap_or_default();
         let attached = match &tab.kind {
             TabKind::Attach { session_id } => Some(self.sessions.iter().find(|s| &s.id == session_id).ok_or(session_id)),
@@ -672,7 +673,7 @@ impl FleetView {
             TabKind::Saved(saved) => reopen::kind_of(saved),
         };
         tab_card::Card {
-            title,
+            title: tab.label(),
             group,
             repo,
             folder: tab.cwd.as_ref().map(|c| c.display().to_string()),
@@ -749,7 +750,7 @@ impl FleetView {
                 match built {
                     Ok(builder) => {
                         let terminal = cx.new(|cx| builder.subscribe(cx));
-                        cx.subscribe(&terminal, move |this, emitter, event, cx| this.on_terminal_event(id, &emitter, event, cx)).detach();
+                        Self::follow_terminal(id, &terminal, cx);
                         match this.tab_mut(id) {
                             Some(tab) => {
                                 tab.terminal = Some(terminal);

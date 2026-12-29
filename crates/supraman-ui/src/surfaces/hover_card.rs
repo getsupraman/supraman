@@ -29,9 +29,9 @@ thread_local! {
 }
 
 /// A tooltip builder: the card is put together when it is shown, so it is current.
-pub fn tooltip(card: impl Fn() -> HoverCard + 'static) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+pub fn tooltip(card: impl Fn(&App) -> HoverCard + 'static) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     move |_, cx| {
-        let card = card();
+        let card = card(cx);
         LAST_CARD.with(|last| *last.borrow_mut() = Some(card.text()));
         cx.new(|_| CardView(card)).into()
     }

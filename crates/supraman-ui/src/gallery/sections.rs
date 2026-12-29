@@ -369,7 +369,7 @@ impl crate::surfaces::notices::NoticeKind for Kind {
 
 pub fn cards(g: &Gallery, window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
     let hits = &g.hits;
-    let card = crate::surfaces::hover_card::tooltip(|| crate::surfaces::hover_card::HoverCard { title: "A hover card".into(), rows: vec![("label", "value".into()), ("another", "longer value".into())] })(window, cx);
+    let card = crate::surfaces::hover_card::tooltip(|_| crate::surfaces::hover_card::HoverCard { title: "A hover card".into(), rows: vec![("label", "value".into()), ("another", "longer value".into())] })(window, cx);
     let tooltip = (crate::controls::tooltip::Tooltip::text("A plain tooltip"))(window, cx);
     let sections = [
         crate::patterns::details::Section::new("facts", "Facts").row("Label", "Value").path("Path", std::path::Path::new("C:/samples/folder/file.txt")).link("Link", "a sample link", "sample"),

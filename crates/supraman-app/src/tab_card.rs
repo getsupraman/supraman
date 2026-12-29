@@ -65,8 +65,15 @@ pub fn session_label(name: &str, id: &str) -> String {
     if name.is_empty() { id.to_string() } else { format!("{name} · {id}") }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub static PLACED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The group and the folder a session in `cwd` shows under ([`supraman_claude::holding`]), without a disk walk.
 pub fn place(cwd: &Path, entries: &Entries, shown: &Shown) -> (Option<String>, Option<String>) {
+    #[cfg(test)]
+    PLACED.set(PLACED.get() + 1);
     let Some(at) = supraman_claude::holding(cwd, entries, shown, |_| None) else {
         return (None, None);
     };
