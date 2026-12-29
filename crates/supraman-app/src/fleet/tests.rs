@@ -333,7 +333,7 @@ fn hook_signal_labels_and_early_block() {
 #[test]
 fn live_sessions_show_the_sidebars_state() {
     let list = sessions();
-    let activity_of = |hooks: &HashMap<String, HookSignal>, polled_at: i64| live_sessions(&list, NOW, hooks, polled_at).into_iter().find(|s| s.name == "busy").unwrap().activity;
+    let activity_of = |hooks: &HashMap<String, HookSignal>, polled_at: i64| live_sessions(&list, NOW, hooks, polled_at, None).into_iter().find(|s| s.name == "busy").unwrap().activity;
     let health_of = |hooks: &HashMap<String, HookSignal>, polled_at: i64| {
         let sup = TreeInputs { hooks: Some(hooks), polled_at, ..TreeInputs::default() };
         let tree = build(&entries(), &list, NOW, false, &sup);
@@ -347,6 +347,49 @@ fn live_sessions_show_the_sidebars_state() {
     assert_eq!(health_of(&hooks, NOW - 1_000), blocked);
     assert_eq!(activity_of(&hooks, NOW), Activity::Working, "the poll is newer: trust it");
     assert_eq!(health_of(&hooks, NOW), Health::Running);
+}
+
+#[test]
+fn a_hosted_session_idle_at_the_prompt_shows_idle_and_one_waiting_on_the_human_waiting() {
+    let list = parse(
+        r#"[
+  {"id":"aaaa0031","sessionId":"aaaa0031-x","name":"at-prompt","cwd":"C:\\demo\\Alpha","kind":"background","state":"blocked","status":"idle","pid":31},
+  {"id":"aaaa0032","sessionId":"aaaa0032-x","name":"parked","cwd":"C:\\demo\\Alpha","kind":"background","state":"blocked","status":"idle","waitingFor":"permission prompt","pid":32},
+  {"id":"aaaa0033","sessionId":"aaaa0033-x","name":"waits","cwd":"C:\\demo\\Alpha","kind":"background","state":"blocked","status":"waiting","pid":33},
+  {"id":"aaaa0034","sessionId":"aaaa0034-x","name":"not-hosted","cwd":"C:\\demo\\Alpha","kind":"background","state":"blocked","status":"idle","pid":34}
+]"#,
+    )
+    .unwrap();
+    let mut hosted = Hosted::default();
+    for s in &list[..3] {
+        let _ = hosted.add(&s.session_id, crate::hosted::Started { id: s.id.clone(), name: s.name.clone(), hand: None, stopped: false });
+    }
+    let polled_at = NOW - 1_000;
+    let shown = |hooks: &HashMap<String, HookSignal>| {
+        let sup = TreeInputs { hooks: Some(hooks), polled_at, hosted: Some(&hosted), ..TreeInputs::default() };
+        let tree = build(&entries(), &list, NOW, false, &sup);
+        let live = live_sessions(&list, NOW, hooks, polled_at, Some(&hosted));
+        list.iter()
+            .map(|s| {
+                let row = activity(&tree.rows().find(|r| r.session.name == s.name).unwrap().health).unwrap();
+                assert_eq!(live.iter().find(|l| l.name == s.name).unwrap().activity, row, "the agent rows' state is the sidebar's: {}", s.name);
+                row
+            })
+            .collect::<Vec<_>>()
+    };
+    let states = [Activity::Idle, Activity::Waiting, Activity::Waiting, Activity::Waiting];
+    assert_eq!(shown(&HashMap::new()), states);
+
+    let hook = |name: &str, kind: Option<&str>| {
+        let mut e = event(name, kind, NOW);
+        e.session_id = "aaaa0031-x".into();
+        let mut hooks = HashMap::new();
+        HookSignal::record(&mut hooks, e);
+        hooks
+    };
+    assert_eq!(shown(&hook("Stop", None)), states);
+    assert_eq!(shown(&hook("Notification", Some("idle_prompt"))), states, "claude's idle notice is no prompt");
+    assert_eq!(shown(&hook("Notification", Some("permission_prompt")))[0], Activity::Waiting, "a prompt newer than the poll");
 }
 
 fn folders(tree: &Tree) -> Vec<(String, Vec<String>)> {

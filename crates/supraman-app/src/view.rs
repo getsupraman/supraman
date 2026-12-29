@@ -437,7 +437,7 @@ impl FleetView {
         for event in refresh.events {
             HookSignal::record(&mut self.polled.hooks, event);
         }
-        self.occupancy.set_sessions(fleet::live_sessions(&self.sessions, now_ms(), &self.polled.hooks, self.polls.polled_at));
+        self.occupancy.set_sessions(fleet::live_sessions(&self.sessions, now_ms(), &self.polled.hooks, self.polls.polled_at, Some(&self.lifecycle.hosted)));
         if let Some(read) = refresh.schedules {
             self.scheduling.schedules = read.rows;
             self.scheduling.schedule_errors = read.errors;

@@ -150,6 +150,15 @@ impl Session {
         }
     }
 
+    /// [`Self::health`] of a session Supraman hosts for a tab, as an interactive one's: on a live pid, `Blocked` with
+    /// no `waitingFor` and a status other than `waiting` is a turn that ended at the prompt, so it is `Idle`.
+    pub fn hosted_health(&self, now_ms: i64) -> Health {
+        match self.health(now_ms) {
+            Health::Blocked { waiting_for: None } if self.pid.is_some() && self.status != Some(Status::Waiting) => Health::Idle,
+            health => health,
+        }
+    }
+
     fn background_health(&self, now_ms: i64) -> Health {
         use SessionState as S;
         let state = self.state.as_ref();
@@ -396,6 +405,25 @@ mod tests {
         assert_eq!(s.supervised_health(NOW), Health::Idle, "a Supraman session waits on a peer (m3/8)");
         s.state = Some(SessionState::Done);
         assert_eq!(s.health(NOW), Health::Idle, "a finished turn stays idle");
+    }
+
+    #[test]
+    fn a_hosted_session_at_the_prompt_is_idle_and_one_waiting_on_the_human_blocked() {
+        let mut s = sessions().into_iter().find(|s| s.name == "fm-demo-parked").unwrap();
+        s.name = "mine".into();
+        s.waiting_for = None;
+        for status in [None, Some(Status::Idle)] {
+            s.status = status;
+            assert_eq!(s.hosted_health(NOW), Health::Idle, "{:?}", s.status);
+            s.waiting_for = Some("permission prompt".into());
+            assert_eq!(s.hosted_health(NOW), Health::Blocked { waiting_for: s.waiting_for.clone() }, "{:?}", s.status);
+            s.waiting_for = None;
+        }
+        s.status = Some(Status::Waiting);
+        assert_eq!(s.hosted_health(NOW), Health::Blocked { waiting_for: None });
+        s.status = None;
+        s.pid = None;
+        assert_eq!(s.hosted_health(NOW), Health::Orphaned { last_state: SessionState::Blocked }, "no live process");
     }
 
     #[test]

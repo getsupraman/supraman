@@ -123,7 +123,7 @@ The modules below sit in UI-KIT §9's folders (`text::input`, `list::{table, tre
 
 ### supraman-claude (`crates/supraman-claude/src/`)
 
-- `list_sessions`, `parse`, `Session::health`/`supervised_health` — `claude agents --json --all` and the health table (crate docs in `lib.rs`).
+- `list_sessions`, `parse`, `Session::health`/`supervised_health`/`hosted_health` — `claude agents --json --all` and the health table (crate docs in `lib.rs`).
 - `Claude` (`launch.rs`: `launch`, `resume`, `stop`, `rm`, `remove`, `find_by_name`), `LaunchSpec`, `resume_argv`, `new_session_id`, `name_taken` — the write side; every run goes through `supraman_core::process::run`.
 - `mcp_config_path`, `write_mcp_config_helped` — a session's Workman config file under `<home>/mcp/`, with the session-name check and `headersHelper` in place of a token; write, read and delete it through these.
 - `check_supported`, `MIN_VERSION`, `TESTED_VERSION` (`cli.rs`) — the CLI version gate.

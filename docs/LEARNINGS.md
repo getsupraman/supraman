@@ -6143,3 +6143,11 @@ start and migrate: `settings.toml` is in tables and the refresh token is in `oau
 - **Zed's editor** copies through gpui itself; no selftest presses Copy in it, so nothing there reaches the OS
   clipboard during a run. `clipboard::tests::only_this_module_touches_the_clipboard` scans every crate's `src`
   for the four gpui clipboard calls.
+
+## 2026-12-29 — an idle hosted session shows idle (keep-running/12, kr12)
+
+- **claude's background host lists a session idle at its prompt as `state=blocked, status=idle`** with no `waitingFor`
+  and a live pid (11 of René's on 0.1.25); a permission prompt adds `waitingFor`. `Session::hosted_health` is the rule
+  for the sessions in `hosted.json`; `fleet::shown_health` picks it by the hosted set, for the tree and the agent rows.
+- **A background session Supraman does not host keeps `Blocked`** there (its turn ended asking), as `fm-` ones keep
+  `supervised_health`.

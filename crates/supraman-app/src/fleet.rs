@@ -13,6 +13,8 @@ use supraman_ui::marks::{Activity, Mark};
 use supraman_ui::patterns::session::Opening;
 use theme::ActiveTheme as _;
 
+use crate::hosted::Hosted;
+
 /// A top-level entry: a group with its folders, or a folder alone.
 #[derive(Debug, Clone)]
 pub struct EntryNode {
@@ -146,8 +148,10 @@ impl HookSignal {
 }
 
 /// A session's health as the sidebar, the agent rows and the Work tab show it.
-pub fn shown_health(session: &Session, now_ms: i64, hooks: Option<&HashMap<String, HookSignal>>, polled_at: i64) -> Health {
-    with_hook(session.supervised_health(now_ms), hooks.and_then(|h| h.get(&session.session_id)), polled_at)
+pub fn shown_health(session: &Session, now_ms: i64, hooks: Option<&HashMap<String, HookSignal>>, polled_at: i64, hosted: Option<&Hosted>) -> Health {
+    let hosted = hosted.is_some_and(|h| h.started(&session.session_id));
+    let health = if hosted { session.hosted_health(now_ms) } else { session.supervised_health(now_ms) };
+    with_hook(health, hooks.and_then(|h| h.get(&session.session_id)), polled_at)
 }
 
 /// A prompt the hook reported after the poll marks the row blocked before the next poll shows it.
@@ -176,7 +180,7 @@ pub struct TreeInputs<'a> {
     pub own_names: &'a [String],
     /// A selftest's run prefix: its `fm-selftest-<hex>` sessions are this Supraman's own.
     pub own_prefix: Option<&'a str>,
-    pub hosted: Option<&'a crate::hosted::Hosted>,
+    pub hosted: Option<&'a Hosted>,
 }
 
 /// Filled once per poll, off the UI thread, because [`build`] runs on every frame.
@@ -357,11 +361,11 @@ pub fn activity(health: &Health) -> Option<Activity> {
 }
 
 /// The live sessions as every tab shows them, by [`display_name`], their attach id while [`attachable`].
-pub fn live_sessions(sessions: &[Session], now_ms: i64, hooks: &HashMap<String, HookSignal>, polled_at: i64) -> Vec<LiveSession> {
+pub fn live_sessions(sessions: &[Session], now_ms: i64, hooks: &HashMap<String, HookSignal>, polled_at: i64, hosted: Option<&Hosted>) -> Vec<LiveSession> {
     sessions
         .iter()
         .filter_map(|s| {
-            let health = shown_health(s, now_ms, Some(hooks), polled_at);
+            let health = shown_health(s, now_ms, Some(hooks), polled_at, hosted);
             let activity = activity(&health)?;
             Some(LiveSession { name: display_name(s).to_string(), claude_session_id: s.session_id.clone(), cwd: s.cwd.clone(), activity, attach: attachable(s, &health).then(|| s.id.clone()) })
         })
@@ -513,7 +517,7 @@ impl<'a> Build<'a> {
 
     fn row(&self, session: Session) -> SessionRow {
         let hook = self.sup.hooks.and_then(|h| h.get(&session.session_id)).cloned();
-        let health = shown_health(&session, self.now_ms, self.sup.hooks, self.sup.polled_at);
+        let health = shown_health(&session, self.now_ms, self.sup.hooks, self.sup.polled_at, self.sup.hosted);
         SessionRow {
             foreign: is_foreign(&session.name, self.sup.own_names, self.sup.own_prefix),
             starred: self.starred(&session.session_id),
