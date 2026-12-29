@@ -13,6 +13,7 @@ use supraman_ui::surfaces::hover_card::LAST_CARD;
 use crate::tab_card::PLACED;
 use crate::view::FleetView;
 use crate::view::dock::tests::{draw, shell, window};
+use crate::view::term::HIDDEN_TITLES_EVERY;
 
 /// A shell tab whose terminal's events the window follows, as a started one's.
 fn followed(view: &Entity<FleetView>, cx: &mut VisualTestContext) -> (u64, Entity<Terminal>) {
@@ -135,6 +136,106 @@ fn a_hidden_terminals_title_still_reaches_its_label(cx: &mut TestAppContext) {
     count.set(0);
     emit(&terminal, Event::TitleChanged, cx);
     assert!(count.get() > 0, "its foreground process changed");
+}
+
+fn title(terminal: &Entity<Terminal>, title: &str, cx: &mut VisualTestContext) {
+    terminal.update(cx, |t, _| t.breadcrumb_text = title.into());
+    emit(terminal, Event::BreadcrumbsChanged, cx);
+}
+
+fn label(view: &Entity<FleetView>, id: u64, cx: &mut VisualTestContext) -> String {
+    view.read_with(cx, |v, _| v.tab(id).expect("the tab").label())
+}
+
+/// No cursor blinks in an inactive window, so every notify counted is a title's.
+fn unblinking(view: &Entity<FleetView>, cx: &mut VisualTestContext) {
+    cx.deactivate_window();
+    draw(view, cx);
+}
+
+fn pass(time: Duration, cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(time);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn title_changes_resolve_no_tab(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let tabs: Vec<_> = (0..20).map(|_| followed(&view, cx)).collect();
+    // these shells have no process, so any run of `resolve_tabs` clears `claude`
+    let set = |cx: &mut VisualTestContext| view.update(cx, |v, _| tabs.iter().for_each(|(id, _)| v.tab_mut(*id).expect("the tab").claude = Some(format!("sid-{id}"))));
+    let resolved = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| tabs.iter().filter(|(id, _)| v.tab(*id).expect("the tab").claude.is_none()).count());
+    set(cx);
+    let mut runs = 0;
+    for i in 0..50 {
+        let (_, terminal) = &tabs[i % tabs.len()];
+        title(terminal, &format!("step {i}"), cx);
+        runs += usize::from(resolved(cx) > 0);
+        emit(terminal, Event::TitleChanged, cx);
+        runs += usize::from(resolved(cx) > 0);
+        set(cx);
+    }
+    assert_eq!(runs, 0, "50 titles and 50 process changes");
+
+    view.update(cx, |v, cx| v.resolve_tabs(cx));
+    cx.run_until_parked();
+    assert_eq!(resolved(cx), tabs.len(), "a run is seen");
+}
+
+#[gpui::test]
+fn hidden_tabs_titles_redraw_together_and_every_label_is_current(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let hidden: Vec<_> = (0..20).map(|_| followed(&view, cx)).collect();
+    followed(&view, cx);
+    unblinking(&view, cx);
+    let (count, _sub) = notifies(&view, cx);
+
+    for i in 0..50 {
+        title(&hidden[i % hidden.len()].1, &format!("step {i}"), cx);
+    }
+    assert_eq!(count.get(), 1, "the first change's");
+    pass(HIDDEN_TITLES_EVERY, cx);
+    assert_eq!(count.get(), 2, "the other 49 together");
+    for (n, (id, _)) in hidden.iter().enumerate() {
+        let last = (0..50).rev().find(|i| i % hidden.len() == n).expect("each tab changed");
+        assert_eq!(label(&view, *id, cx), format!("step {last}"));
+    }
+
+    title(&hidden[0].1, "just after a redraw", cx);
+    assert_eq!(count.get(), 2, "a redraw at a wait's end starts the next wait");
+    pass(HIDDEN_TITLES_EVERY, cx);
+    assert_eq!(count.get(), 3);
+    pass(HIDDEN_TITLES_EVERY * 10, cx);
+    assert_eq!(count.get(), 3, "nothing changed, nothing redrawn");
+    title(&hidden[1].1, "after a quiet time", cx);
+    assert_eq!(count.get(), 4, "at once again");
+}
+
+#[gpui::test]
+fn a_shown_tabs_title_redraws_at_once_and_an_unchanged_one_never(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let (hidden, behind) = followed(&view, cx);
+    let (tab, front) = followed(&view, cx);
+    let (panel, beside) = followed(&view, cx);
+    assert!(view.update(cx, |v, cx| v.add_panel(tab, panel, cx)));
+    activate(&view, tab, cx);
+    unblinking(&view, cx);
+    let (count, _sub) = notifies(&view, cx);
+
+    title(&front, "one", cx);
+    title(&front, "two", cx);
+    assert_eq!((count.get(), label(&view, tab, cx)), (2, "two".into()), "the active tab's, each at once");
+    title(&beside, "three", cx);
+    assert_eq!(count.get(), 3, "a panel in its dock");
+    title(&behind, "four", cx);
+    pass(HIDDEN_TITLES_EVERY, cx);
+
+    count.set(0);
+    title(&front, "two", cx);
+    title(&front, "  two\t", cx);
+    title(&behind, "four", cx);
+    pass(HIDDEN_TITLES_EVERY * 2, cx);
+    assert_eq!((count.get(), label(&view, hidden, cx)), (0, "four".into()), "the labels read the same");
 }
 
 /// The hover card of tab `id`, the pointer resting on it past the tooltip delay.

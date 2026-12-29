@@ -30,6 +30,7 @@ pub enum Chord {
 }
 
 pub const FONT_SAVE_AFTER: Duration = Duration::from_millis(500);
+pub(super) const HIDDEN_TITLES_EVERY: Duration = Duration::from_millis(500);
 
 pub fn chord(k: &Keystroke, has_selection: bool) -> Option<Chord> {
     let m = &k.modifiers;
@@ -359,6 +360,39 @@ impl FleetView {
         cx.subscribe(terminal, move |this, emitter, event, cx| this.on_terminal_event(id, &emitter, event, cx)).detach();
     }
 
+    fn set_program_title(&mut self, id: u64, title: Option<String>, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab_mut(id) else { return };
+        let before = tab.label();
+        tab.program_title = title;
+        if tab.label() == before {
+            return;
+        }
+        if self.is_shown(id) {
+            cx.notify();
+        } else {
+            self.redraw_hidden_titles(cx);
+        }
+    }
+
+    /// At most one redraw per [`HIDDEN_TITLES_EVERY`] for all hidden tabs: the first change's at once, later ones' together at its end.
+    fn redraw_hidden_titles(&mut self, cx: &mut Context<Self>) {
+        if self.term_look.titles_wait.is_some() {
+            self.term_look.titles_behind = true;
+            return;
+        }
+        cx.notify();
+        self.term_look.titles_wait = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HIDDEN_TITLES_EVERY).await;
+            this.update(cx, |this, cx| {
+                this.term_look.titles_wait = None;
+                if std::mem::take(&mut this.term_look.titles_behind) {
+                    this.redraw_hidden_titles(cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
     /// A tab's terminal's event; the tab's watchers wake on each one acted on.
     pub(super) fn on_terminal_event(&mut self, id: u64, emitter: &Entity<Terminal>, event: &TerminalEvent, cx: &mut Context<Self>) {
         match event {
@@ -369,17 +403,10 @@ impl FleetView {
                 }
             }
             // The foreground process changed (pty_info.rs); the OSC title is BreadcrumbsChanged.
-            TerminalEvent::TitleChanged => {
-                self.resolve_tabs(cx);
-                cx.notify();
-            }
+            TerminalEvent::TitleChanged => cx.notify(),
             TerminalEvent::BreadcrumbsChanged => {
-                let title = emitter.read(cx).breadcrumb_text.clone();
-                if let Some(tab) = self.tab_mut(id) {
-                    tab.program_title = supraman_ui::tabs::sanitize(&title);
-                }
-                self.resolve_tabs(cx);
-                cx.notify();
+                let title = supraman_ui::tabs::sanitize(&emitter.read(cx).breadcrumb_text);
+                self.set_program_title(id, title, cx);
             }
             TerminalEvent::CloseTerminal => {
                 if let Some(tab) = self.tab_mut(id) {
