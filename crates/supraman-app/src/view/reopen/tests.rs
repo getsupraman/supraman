@@ -10,11 +10,11 @@ use crate::view::dock::tests::{shell, window};
 const SID: &str = "0c10c4ed-0000-4000-8000-000000000001";
 const OWN: &str = "shop · supraman · claude";
 
-fn session() -> Session {
+fn session(name: &str) -> Session {
     Session {
         id: SID[..8].into(),
         session_id: SID.into(),
-        name: "supraman".into(),
+        name: name.into(),
         cwd: std::env::temp_dir(),
         kind: Kind::Background,
         state: None,
@@ -55,13 +55,17 @@ fn saved(view: &Entity<FleetView>, cx: &mut VisualTestContext) -> SavedTabs {
     view.read_with(cx, |v, cx| v.saved_tabs(cx))
 }
 
-/// The tabs saved to a file, closed, and reopened from it with the session still in the host: the claude tab.
 fn restart(view: &Entity<FleetView>, cx: &mut VisualTestContext) -> u64 {
+    restart_listing(view, "supraman", cx)
+}
+
+/// The tabs saved to a file, closed, and reopened from it with the host listing the session as `name`: the claude tab.
+fn restart_listing(view: &Entity<FleetView>, name: &str, cx: &mut VisualTestContext) -> u64 {
     let home = tempfile::tempdir().unwrap();
     saved_tabs::save(home.path(), &saved(view, cx)).unwrap();
     let (tabs, notice) = saved_tabs::load(home.path());
     assert_eq!(notice, None);
-    let sessions = [session()];
+    let sessions = [session(name)];
     let world = World { sessions: &sessions, now: 0, targets: &[], resume_on_click: false, is_dir: &|_| true, is_file: &|_| true, has_transcript: &|_, _| false };
     let plans: Vec<_> = tabs.tabs.iter().map(|t| (t.title().to_string(), saved_tabs::plan_hosted(t, &world, &|sid| sid == SID))).collect();
     assert!(matches!(&plans[0].1, Ok(Reopen::Attach { .. })), "{plans:?}");
@@ -94,10 +98,37 @@ fn a_reattached_claude_tab_shows_the_title_it_showed_until_its_program_sends_one
 }
 
 #[gpui::test]
-fn a_claude_tab_whose_program_set_no_title_reopens_with_its_own(cx: &mut TestAppContext) {
-    let (view, _, _, cx) = hosting(cx);
+fn a_claude_tab_saved_without_a_program_title_shows_its_sessions_name_until_its_program_sends_one(cx: &mut TestAppContext) {
+    let (view, _, terminal, cx) = hosting(cx);
+    let before = saved(&view, cx);
+    assert_eq!(before.tabs[0].program_title(), None, "as an older file");
     let id = restart(&view, cx);
+    assert_eq!(label(&view, id, cx), "supraman");
+    assert_eq!(saved(&view, cx), before, "the name is not saved as a title: a renamed session shows its new one");
+    let id = restart_listing(&view, "renamed", cx);
+    assert_eq!(sent(&view, id, &terminal, "", cx), "renamed", "ConPTY's default title leaves it");
+    assert_eq!(sent(&view, id, &terminal, "\u{2733} norm-importer", cx), "\u{2733} norm-importer");
+}
+
+#[gpui::test]
+fn a_claude_tab_of_an_unnamed_session_without_a_program_title_reopens_with_its_own(cx: &mut TestAppContext) {
+    let (view, _, _, cx) = hosting(cx);
+    let id = restart_listing(&view, "", cx);
     assert_eq!(label(&view, id, cx), OWN);
+}
+
+#[gpui::test]
+fn a_placeholder_without_a_program_title_shows_its_saved_name_and_hands_it_on(cx: &mut TestAppContext) {
+    let (view, first, _, cx) = hosting(cx);
+    let parked = SavedTab::Claude { title: OWN.into(), cwd: std::env::temp_dir(), session_id: Some(SID.into()), name: "supraman".into() };
+    let labels = view.update(cx, |v, cx| {
+        v.close_tab(first, cx);
+        let id = v.open_reopened(Reopen::Placeholder(parked), cx);
+        let placeholder = v.tab(id).expect("the placeholder").label();
+        v.resume_saved(id, cx);
+        (placeholder, v.tabs[0].label())
+    });
+    assert_eq!(labels, ("supraman".to_string(), "supraman".to_string()));
 }
 
 #[gpui::test]

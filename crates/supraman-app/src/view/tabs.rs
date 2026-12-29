@@ -32,6 +32,15 @@ pub enum Detach {
     Failed,
 }
 
+/// What a reopened tab shows until its program sets a title.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Restored {
+    /// The title its program had set.
+    Title(String),
+    /// Its session's name, never saved as a title.
+    Name(String),
+}
+
 pub struct Tab {
     pub id: u64,
     pub title: String,
@@ -45,8 +54,7 @@ pub struct Tab {
     pub branch: Option<String>,
     pub find: Option<term::Find>,
     pub program_title: Option<String>,
-    /// What a reopened tab's program had set, shown until this one sets a title.
-    pub restored_title: Option<String>,
+    pub restored: Option<Restored>,
     pub session: Option<String>,
     pub hand: bool,
     pub workman: Option<String>,
@@ -116,7 +124,7 @@ impl Tab {
             branch: None,
             find: None,
             program_title: None,
-            restored_title: None,
+            restored: None,
             session: None,
             hand: false,
             workman: None,
@@ -140,17 +148,22 @@ impl Tab {
     /// ConPTY's default title reaches a new terminal as `None`: it leaves the restored one.
     pub(in crate::view) fn set_program_title(&mut self, title: Option<String>) {
         if title.is_some() {
-            self.restored_title = None;
+            self.restored = None;
         }
         self.program_title = title;
     }
 
-    pub(in crate::view) fn shown_program_title(&self) -> Option<&str> {
-        self.program_title.as_deref().or(self.restored_title.as_deref())
+    /// The title to save: the program's, now or before the tab was reopened.
+    pub(in crate::view) fn kept_program_title(&self) -> Option<&str> {
+        self.program_title.as_deref().or(match &self.restored {
+            Some(Restored::Title(title)) => Some(title),
+            Some(Restored::Name(_)) | None => None,
+        })
     }
 
     pub fn label(&self) -> String {
-        let mut title = self.shown_program_title().unwrap_or(&self.title).to_string();
+        let restored = self.restored.as_ref().map(|(Restored::Title(words) | Restored::Name(words))| words);
+        let mut title = self.program_title.as_ref().or(restored).unwrap_or(&self.title).clone();
         if self.exited {
             title.push_str(" (exited)");
         }

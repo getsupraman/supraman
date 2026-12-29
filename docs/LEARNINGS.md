@@ -6156,8 +6156,8 @@ start and migrate: `settings.toml` is in tables and the refresh token is in `oau
 
 - **`claude attach` to an idle session sends no OSC title** until claude next changes it, so its tab fell back to the
   title it was created with. `tabs.json` keeps an optional `program_title` beside `title` for claude and attach tabs
-  (`saved_tabs::Titles`, flattened, so 0.1.26 reads the file and an older file loads); the first run after an update
-  has none to show. A shell tab keeps none: its program is gone, a fresh shell runs.
-- **It is `Tab::restored_title`, not `program_title`:** the new terminal first reports ConPTY's default title, which
+  (`saved_tabs::Titles`, flattened, so 0.1.26 reads the file and an older file loads); without one the tab shows
+  its session's name, which is never saved as a title, so a rename shows at the next start. A shell tab keeps none: its program is gone, a fresh shell runs.
+- **It is `Tab::restored`, not `program_title`:** the new terminal first reports ConPTY's default title, which
   reads as none and would clear it. The first real title drops it.
 - **Saved with the idle mark `✳`:** claude's working mark turns every 960 ms, and each turn would write the file.
