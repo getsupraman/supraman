@@ -6161,3 +6161,76 @@ start and migrate: `settings.toml` is in tables and the refresh token is in `oau
 - **It is `Tab::restored`, not `program_title`:** the new terminal first reports ConPTY's default title, which
   reads as none and would clear it. The first real title drops it.
 - **Saved with the idle mark `✳`:** claude's working mark turns every 960 ms, and each turn would write the file.
+
+## 2026-12-29 — how claude records a folder's trust (folder-trust/1, ft1)
+
+claude 2.1.358 (`~/.local/bin/claude.exe`, sha256 `3aa9da63…5454`), signed out, with a throwaway `CLAUDE_CONFIG_DIR` and
+throwaway git repos; René's `~/.claude.json` was not opened. The exe holds Bun bytecode, so its JS is not readable: only its
+strings are quoted (`@` a byte offset in the exe), the rest is measured. "Docs" is code.claude.com/docs/en/permissions.
+
+- **The key** is `projects["<path>"].hasTrustDialogAccepted: true` in `<CLAUDE_CONFIG_DIR or ~>/.claude.json`, compared as an
+  exact string: forward slashes, upper-case drive letter, the folder's case on disk, no trailing slash. `--bg` with one
+  hand-written key each: exact → started; backslashes, `p:/…`, all lower case, trailing slash → `Workspace not trusted`.
+- **Which folder:** claude writes the git root's key, a linked worktree's being its main checkout's. `--bg` accepts a key on
+  the cwd, on any folder above it up to the git root, or on the main checkout of its worktree. A worktree's own key works
+  for that worktree only. A repo nested in a trusted repo or folder is not covered; nor is a repo by a key above it.
+- **The case trap (reproduced):** `--bg` resolves its cwd to the case on disk; interactive claude uses the cwd as typed.
+  Accepting the dialog in `p:\projects\…\repo` records only that spelling (with both drive letters), so claude there never
+  asks again while `claude --bg` in the same folder keeps answering `Workspace not trusted. Run claude in … once`. That is
+  one way to get "the prompt never came"; whether it was René's needs a look at the keys in his file.
+  Also, the dialog's preselected answer is `No, exit`: a bare Enter declines, exit 1, nothing recorded.
+- **How claude writes the file:** makes the folder `.claude.json.lock`, reads the file again, writes
+  `.claude.json.tmp.<pid>.<hex>`, renames it over `.claude.json`, removes the lock; about 5 saves in a launch's first 0.7 s
+  (`fs.watch`). Strings: `saveConfigWithLock: under-lock re-read…` @108968875, `Lock acquisition took longer than
+  expected` @108969800. An outside edit made while a claude ran, an unknown top-level key included, survived its next save.
+- **It waits only 1.5–1.9 s for a held lock, then writes without it** (held 2 s and 15 s, mtime refreshed or not).
+- **The race**, 8 claudes making 32 trust saves against an outside read-edit-rename loop:
+
+  | outside writer | its writes lost | claude's trusts lost |
+  |---|---|---|
+  | no lock | 18 of 102 | 12 of 32 |
+  | holds `.claude.json.lock` | 0 of 90 (waited at most 164 ms) | 0 of 32 |
+
+  So an unlocked edit is **not safe**, and it loses claude's own data too. Without the lock one rename also failed `EPERM`.
+- **No documented flag, subcommand or setting trusts a folder;** the docs offer the dialog or the hand edit of the key.
+  `--trust-workspace` belongs to `ultrareview` (that run only) and the self-hosted runner. `--dangerously-skip-permissions`
+  does not get past it (`--bg` refuses, asking for its own disclaimer first).
+- **An undocumented route has claude write it:** the SDK's `initialize` takes `workspaceTrust`, described in the exe as the
+  "Host attestation that the user explicitly accepted a trust dialog", for hosts such as Claude Desktop, and marked
+  `@internal`. In the folder, run `claude -p --input-format stream-json --output-format stream-json --verbose
+  --setting-sources user --strict-mcp-config --no-session-persistence`, write one line to stdin, wait for its
+  `control_response`, close stdin:
+  `{"type":"control_request","request_id":"r1","request":{"subtype":"initialize","workspaceTrust":{"accepted":true,"directory":"<cwd>"}}}`.
+  - It answered `"workspace_trust_recorded":true` and exited 0 in about 0.5 s, signed out, with no model turn; `--bg` then
+    started. It picks the git root or main checkout itself and writes the key with both drive letters.
+  - A `directory` that is not the cwd's folder or repo: `false`, nothing written, still exit 0.
+  - An all-lower-case cwd is recorded in lower case, answers `true`, and `--bg` still refuses: pass the case on disk.
+  - Without `--setting-sources user` the folder's `SessionStart` hook ran before the answer; with these flags it did not.
+  - 20 at once in four rounds: every folder was recorded each time. In the first round one of the 20 callers did not get
+    `true` though its folder was in the file (not reproduced in the next 60; cause unknown), so read back, do not rely on it.
+- **What an untrusted launch prints:** `claude --bg` exits 1 in about 0.25 s, stdout empty, stderr
+  ``Workspace not trusted. Run `claude` in <folder> once and accept the trust prompt, then retry.`` `<folder>` is the cwd in
+  its case on disk, not the git root whose key is missing. Nothing is started or written. From a terminal `--bg` shows the
+  dialog instead. The home folder has its own wording (@111859207) and its trust is never saved.
+- **`claude -p` does not refuse:** it runs, hooks included, and only when the folder's settings hold allow rules warns on
+  stderr `Ignoring N permissions.allow entry from .claude/settings.json: this workspace has not been trusted. …`, naming the
+  key it wants.
+- **Asking first:** the hidden `claude workspace-trust --json` ("used by the VS Code extension") starts nothing and prints
+  `{"trusted":…,"directory":…,"root":…}`, exit 0 either way; `root` is the folder whose key counts. It is stricter than
+  `--bg`: only `root`'s own key in the cwd's spelling counts, so `false` can still launch (a worktree's or subfolder's own key).
+  Given the case on disk, no `true` was refused by `--bg`.
+
+**Recommendation for folder-trust/2:** after the user's click, launch the `workspaceTrust` handshake above in the folder's
+case on disk (a canonical path without `\\?\`), then check with `claude workspace-trust --json`. Show `root` in the question:
+trusting a worktree or subfolder trusts the whole repo. Both are undocumented, so an answer without
+`workspace_trust_recorded`, or a check that is not `true`, is a failure that shows the manual step, not a silent fallback. If a file
+edit is ever wanted: make `.claude.json.lock` with a plain mkdir, retry while it exists, hold it well under 1 s, read, set
+only the key, `write_atomic`, remove the lock; refuse on a parse error.
+
+**For the agents plugin:** treat exit 1 with stderr starting `Workspace not trusted` as its own case and name the folder; or
+ask `workspace-trust --json` before the launch as a hint only, since it can say `false` where `--bg` runs. Its advice should
+give the path exactly as printed (`cd` in another case records a key `--bg` ignores) and say to choose Yes, not press Enter.
+
+**Not measured:** a plain folder outside every repo (the throwaway folders had to lie inside this checkout; the docs say the
+started folder is the key and covers its subfolders but not repos below); a signed-in claude, and managed settings; folders on
+a network path, a `subst` drive or behind a junction.
