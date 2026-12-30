@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use supraman_claude::{Claude, LaunchSpec, Session};
+use supraman_claude::{Claude, ClaudeError, LaunchSpec, Session};
 use supraman_core::store::{JsonStore, Save};
 
 /// How long a launched session may take to show in claude's listing.
@@ -82,15 +82,37 @@ impl Hosted {
     }
 }
 
+/// Why the host did not take a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub why: String,
+    /// The folder claude has to trust first ([`supraman_claude::trust_root`]).
+    pub untrusted: Option<PathBuf>,
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Self {
+        Self { why, untrusted: None }
+    }
+}
+
+fn refused(e: ClaudeError) -> Refused {
+    let untrusted = match &e {
+        ClaudeError::TrustNeeded { cwd } => supraman_claude::trust_root(cwd).ok(),
+        _ => None,
+    };
+    Refused { why: e.to_string(), untrusted }
+}
+
 /// `spec` started in claude's background host (blocks), under a name no row holds, and its row once the host lists it.
-pub fn launch(claude: &Claude, mut spec: LaunchSpec) -> Result<Session, String> {
-    let rows = claude.list_sessions().map_err(|e| e.to_string())?;
+pub fn launch(claude: &Claude, mut spec: LaunchSpec) -> Result<Session, Refused> {
+    let rows = claude.list_sessions().map_err(refused)?;
     if supraman_claude::name_taken(&rows, &spec.name) {
         spec.name = format!("{}-{}", spec.name, supraman_core::time::hex6());
     }
-    claude.launch_unchecked(&spec).map_err(|e| e.to_string())?;
-    let listed = claude.find_by_name(&spec.name, LISTED_WITHIN).map_err(|e| e.to_string())?;
-    listed.into_iter().next().ok_or_else(|| format!("claude's background host never listed {} within {} s", spec.name, LISTED_WITHIN.as_secs()))
+    claude.launch_unchecked(&spec).map_err(refused)?;
+    let listed = claude.find_by_name(&spec.name, LISTED_WITHIN).map_err(refused)?;
+    listed.into_iter().next().ok_or_else(|| format!("claude's background host never listed {} within {} s", spec.name, LISTED_WITHIN.as_secs()).into())
 }
 
 /// The PowerShell command a hosted [+] tab runs (C113): `claude attach <id>`, nothing else.

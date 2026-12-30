@@ -15,6 +15,7 @@ mod plugin_server;
 pub mod proc_tree;
 mod session;
 pub mod transcript;
+mod trust;
 
 pub use assign::{Holding, Placement, holding, main_repo, main_repo_walks, place, place_with};
 pub use cli::{
@@ -35,4 +36,5 @@ pub use plugin_server::plugin_server;
 pub use session::{
     Health, Kind, ORPHAN_AFTER, Session, SessionState, Status, now_ms, parse,
 };
+pub use trust::{Trust, trust_root};
 pub use transcript::{Launcher, Transcript, Transcripts, Usage, chains, continued_in, first_prompt, newest, newest_in};

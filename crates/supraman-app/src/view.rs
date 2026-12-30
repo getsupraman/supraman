@@ -57,6 +57,7 @@ mod hand_tab;
 mod left;
 mod left_width;
 mod lifecycle;
+mod trust;
 mod hosted_tab;
 mod links;
 mod listed;

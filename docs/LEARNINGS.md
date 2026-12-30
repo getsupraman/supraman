@@ -6178,7 +6178,6 @@ strings are quoted (`@` a byte offset in the exe), the rest is measured. "Docs" 
   Accepting the dialog in `p:\projects\…\repo` records only that spelling (with both drive letters), so claude there never
   asks again while `claude --bg` in the same folder keeps answering `Workspace not trusted. Run claude in … once`. That is
   one way to get "the prompt never came"; whether it was René's needs a look at the keys in his file.
-  Also, the dialog's preselected answer is `No, exit`: a bare Enter declines, exit 1, nothing recorded.
 - **How claude writes the file:** makes the folder `.claude.json.lock`, reads the file again, writes
   `.claude.json.tmp.<pid>.<hex>`, renames it over `.claude.json`, removes the lock; about 5 saves in a launch's first 0.7 s
   (`fs.watch`). Strings: `saveConfigWithLock: under-lock re-read…` @108968875, `Lock acquisition took longer than
@@ -6229,7 +6228,7 @@ only the key, `write_atomic`, remove the lock; refuse on a parse error.
 
 **For the agents plugin:** treat exit 1 with stderr starting `Workspace not trusted` as its own case and name the folder; or
 ask `workspace-trust --json` before the launch as a hint only, since it can say `false` where `--bg` runs. Its advice should
-give the path exactly as printed (`cd` in another case records a key `--bg` ignores) and say to choose Yes, not press Enter.
+give the path exactly as printed (`cd` in another case records a key `--bg` ignores) and say to accept the trust prompt.
 
 **Not measured:** a plain folder outside every repo (the throwaway folders had to lie inside this checkout; the docs say the
 started folder is the key and covers its subfolders but not repos below); a signed-in claude, and managed settings; folders on

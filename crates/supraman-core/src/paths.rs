@@ -150,6 +150,17 @@ pub fn path_key(path: &Path) -> String {
     crate::platform::paths::compared_case(normalize(path))
 }
 
+/// `path` as the disk spells it: links resolved, each part's own case, no `\\?\`. Fails when nothing is there.
+pub fn on_disk(path: &Path) -> std::io::Result<PathBuf> {
+    let full = fs::canonicalize(path)?;
+    let text = full.to_string_lossy();
+    Ok(match (text.strip_prefix(r"\\?\UNC\"), text.strip_prefix(r"\\?\")) {
+        (Some(share), _) => PathBuf::from(format!(r"\\{share}")),
+        (None, Some(plain)) => PathBuf::from(plain),
+        (None, None) => full,
+    })
+}
+
 /// `dir` is `root` or below it, compared by [`path_key`]; a sibling sharing a prefix is not.
 pub fn within(dir: &Path, root: &Path) -> bool {
     key_within(&path_key(dir), &path_key(root))
@@ -205,6 +216,19 @@ mod tests {
         assert!(!within(Path::new(r"P:\Projects"), root));
         #[cfg(windows)]
         assert!(within(Path::new("p:/projects/gaia/SRC/"), root));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_disk_gives_each_part_its_own_case_and_no_verbatim_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("MixedCase").join("Repo");
+        fs::create_dir_all(&real).unwrap();
+        let found = on_disk(Path::new(&real.to_string_lossy().to_lowercase())).unwrap();
+        assert!(found.ends_with(r"MixedCase\Repo"), "{found:?}");
+        let text = found.to_string_lossy().into_owned();
+        assert!(text.as_bytes()[0].is_ascii_uppercase() && text[1..].starts_with(r":\"), "{text}");
+        assert!(on_disk(&real.join("gone")).is_err());
     }
 
     #[test]

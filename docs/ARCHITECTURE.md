@@ -125,6 +125,7 @@ The modules below sit in UI-KIT §9's folders (`text::input`, `list::{table, tre
 
 - `list_sessions`, `parse`, `Session::health`/`supervised_health`/`hosted_health` — `claude agents --json --all` and the health table (crate docs in `lib.rs`).
 - `Claude` (`launch.rs`: `launch`, `resume`, `stop`, `rm`, `remove`, `find_by_name`), `LaunchSpec`, `resume_argv`, `new_session_id`, `name_taken` — the write side; every run goes through `supraman_core::process::run`.
+- `Claude::trust_state`, `Claude::trust`, `trust_root` (`trust.rs`) — whether claude trusts a folder (`claude workspace-trust --json`) and claude recording it (the SDK handshake `initialize.workspaceTrust`, then the read-back), always for the git root or main checkout as the disk spells it; Supraman never writes `~/.claude.json`. The app's one asker is `view/trust.rs`.
 - `mcp_config_path`, `write_mcp_config_helped` — a session's Workman config file under `<home>/mcp/`, with the session-name check and `headersHelper` in place of a token; write, read and delete it through these.
 - `check_supported`, `MIN_VERSION`, `TESTED_VERSION` (`cli.rs`) — the CLI version gate.
 - `daemon_status`, `daemon_mismatch` (`daemon.rs`, with `platform::process::is_elevated`) — whether this process can reach claude's background service. `service_pid` (the roster's `supervisorPid`, since `claude daemon status` reads `NotRunning` from an unelevated process facing an elevated service), `service_elevated` (`platform::process::pid_elevated`) and `task_run_level` give a scheduled task's run level.

@@ -347,11 +347,16 @@ impl Claude {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        process::run(&mut cmd, timeout, Kill::Child).map_err(|e| match e {
-            RunError::Spawn(source) if source.kind() == ErrorKind::NotFound => ClaudeError::NotInstalled,
-            RunError::Spawn(source) => ClaudeError::Spawn { command, source },
-            RunError::Timeout(after) => ClaudeError::Timeout { command, after },
-        })
+        process::run(&mut cmd, timeout, Kill::Child).map_err(|e| not_run(command, e))
+    }
+}
+
+/// The typed error of a `claude` that did not run to its end.
+pub(crate) fn not_run(command: String, e: RunError) -> ClaudeError {
+    match e {
+        RunError::Spawn(source) if source.kind() == ErrorKind::NotFound => ClaudeError::NotInstalled,
+        RunError::Spawn(source) => ClaudeError::Spawn { command, source },
+        RunError::Timeout(after) => ClaudeError::Timeout { command, after },
     }
 }
 

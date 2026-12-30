@@ -83,9 +83,8 @@ pub fn run(cmd: &mut Command, timeout: Duration, kill: Kill) -> Result<Output, R
 
 /// [`run`] that also kills the child once `stop` returns true, keeping what it wrote (`code` `None`).
 pub fn run_watched(cmd: &mut Command, timeout: Duration, kill: Kill, stop: &mut dyn FnMut() -> bool) -> std::io::Result<(Ended, Output)> {
-    let (ended, raw) = run_raw(cmd, None, timeout, kill, Some(stop))?;
-    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
-    Ok((ended, Output { code: raw.code, stdout: text(raw.stdout), stderr: text(raw.stderr) }))
+    let (ended, raw) = run_raw(cmd, None, timeout, kill, Some(stop), None)?;
+    Ok((ended, raw.text()))
 }
 
 /// What a finished child left behind, as the bytes it wrote.
@@ -100,11 +99,16 @@ impl RawOutput {
     pub fn success(&self) -> bool {
         self.code == Some(0)
     }
+
+    fn text(self) -> Output {
+        let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+        Output { code: self.code, stdout: text(self.stdout), stderr: text(self.stderr) }
+    }
 }
 
 /// [`run`] that writes `input` to the child's stdin and closes it, and keeps both pipes as bytes.
 pub fn run_bytes(cmd: &mut Command, input: Option<Vec<u8>>, timeout: Duration, kill: Kill) -> Result<RawOutput, RunError> {
-    match run_raw(cmd, input, timeout, kill, None).map_err(RunError::Spawn)? {
+    match run_raw(cmd, input, timeout, kill, None, None).map_err(RunError::Spawn)? {
         (Ended::Exited, out) => Ok(out),
         _ => Err(RunError::Timeout(timeout)),
     }
@@ -112,24 +116,44 @@ pub fn run_bytes(cmd: &mut Command, input: Option<Vec<u8>>, timeout: Duration, k
 
 /// [`run_bytes`] that also kills the child once `stop` returns true (a write's Cancel).
 pub fn run_bytes_watched(cmd: &mut Command, input: Option<Vec<u8>>, timeout: Duration, kill: Kill, stop: &mut dyn FnMut() -> bool) -> std::io::Result<(Ended, RawOutput)> {
-    run_raw(cmd, input, timeout, kill, Some(stop))
+    run_raw(cmd, input, timeout, kill, Some(stop), None)
 }
 
-/// How often a [`run_watched`] `stop` is asked.
+/// [`run`] that writes `question` to the child's stdin and closes it only once `answered` says stdout so far holds the answer.
+pub fn run_asked(cmd: &mut Command, question: Vec<u8>, answered: &mut dyn FnMut(&[u8]) -> bool, timeout: Duration, kill: Kill) -> Result<Output, RunError> {
+    match run_raw(cmd, Some(question), timeout, kill, None, Some(answered)).map_err(RunError::Spawn)? {
+        (Ended::Exited, out) => Ok(out.text()),
+        _ => Err(RunError::Timeout(timeout)),
+    }
+}
+
+/// How often a [`run_watched`] `stop` or a [`run_asked`] `answered` is asked.
 const STOP_TICK: Duration = Duration::from_millis(20);
 
-fn run_raw(cmd: &mut Command, input: Option<Vec<u8>>, timeout: Duration, kill: Kill, mut stop: Option<&mut dyn FnMut() -> bool>) -> std::io::Result<(Ended, RawOutput)> {
+fn run_raw(
+    cmd: &mut Command,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+    kill: Kill,
+    mut stop: Option<&mut dyn FnMut() -> bool>,
+    mut answered: Option<&mut dyn FnMut(&[u8]) -> bool>,
+) -> std::io::Result<(Ended, RawOutput)> {
     let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
     cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
     let (mut child, tree) = spawn(cmd, kill)?;
-    feed(child.stdin.take(), input);
+    let (open, closed) = mpsc::channel();
+    let mut open = answered.is_some().then_some(open);
+    feed(child.stdin.take(), input, Some(closed));
     let (done, settled) = mpsc::channel();
     let stdout = drain(child.stdout.take(), done.clone());
     let stderr = drain(child.stderr.take(), done);
     let deadline = Instant::now().checked_add(timeout);
     let (ended, code) = loop {
         let left = deadline.map_or(UNBOUNDED_TICK, |d| d.saturating_duration_since(Instant::now()));
-        let wait = if stop.is_some() { left.min(STOP_TICK) } else { left };
+        if open.is_some() && answered.as_mut().is_some_and(|answered| answered(&stdout.so_far())) {
+            open = None;
+        }
+        let wait = if stop.is_some() || open.is_some() { left.min(STOP_TICK) } else { left };
         match wait_exit(&mut child, wait) {
             Ok(Some(status)) => break (Ended::Exited, status.code()),
             Ok(None) if deadline.is_some_and(|d| Instant::now() >= d) => break (Ended::TimedOut, None),
@@ -182,12 +206,14 @@ fn spawn(cmd: &mut Command, kill: Kill) -> std::io::Result<(Child, Option<Job>)>
     Ok((child, job))
 }
 
-/// Writes `input` on its own thread, so a child that writes while it reads never blocks on a full pipe.
-fn feed(pipe: Option<std::process::ChildStdin>, input: Option<Vec<u8>>) {
+/// Writes `input` on its own thread, so a child that writes while it reads never blocks on a full pipe; the pipe closes
+/// once the sender of `closed`, if any, is dropped.
+fn feed(pipe: Option<std::process::ChildStdin>, input: Option<Vec<u8>>, closed: Option<mpsc::Receiver<()>>) {
     if let (Some(mut pipe), Some(input)) = (pipe, input) {
         thread::spawn(move || {
             use std::io::Write as _;
             let _ = pipe.write_all(&input);
+            let _ = closed.map(|closed| closed.recv());
         });
     }
 }
@@ -247,7 +273,7 @@ pub fn stream_pipe(cmd: &mut Command, input: Option<Vec<u8>>, pipe: Pipe) -> std
     let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
     cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
     let (mut child, tree) = spawn(cmd, Kill::Tree)?;
-    feed(child.stdin.take(), input);
+    feed(child.stdin.take(), input, None);
     let (to, chunks) = mpsc::sync_channel(AHEAD);
     let (streamed, kept): (Option<Box<dyn Read + Send>>, Option<Box<dyn Read + Send>>) = match pipe {
         Pipe::Stdout => (child.stdout.take().map(|p| Box::new(p) as _), child.stderr.take().map(|p| Box::new(p) as _)),
@@ -350,6 +376,10 @@ impl Drain {
             let _ = handle.join();
         }
         buf.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn so_far(&self) -> Vec<u8> {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
@@ -514,6 +544,17 @@ mod tests {
         let out = run_bytes(&mut cmd, Some(input.clone()), Duration::from_secs(60), Kill::Tree).unwrap();
         assert!(out.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.stdout, input);
+    }
+
+    #[test]
+    fn an_asked_childs_stdin_stays_open_until_its_answer_came() {
+        let ask = |within, answered: &mut dyn FnMut(&[u8]) -> bool| {
+            let mut cmd = powershell("$q = [Console]::In.ReadLine(); [Console]::Out.WriteLine(\"got $q\"); [Console]::In.ReadToEnd(); [Console]::Out.Write('closed')");
+            run_asked(&mut cmd, b"hello\n".to_vec(), answered, within, Kill::Tree)
+        };
+        let out = ask(Duration::from_secs(60), &mut |stdout| stdout.windows(9).any(|w| w == b"got hello")).unwrap();
+        assert!(out.success() && out.stdout.ends_with("closed"), "{out:?}");
+        assert!(matches!(ask(Duration::from_secs(5), &mut |_| false), Err(RunError::Timeout(_))), "without an answer it waits on its stdin");
     }
 
     #[test]

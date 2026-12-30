@@ -62,6 +62,8 @@ pub enum MenuAction {
     /// `pos` the entry whose tree holds `path`, as for [`MenuAction::ShowSubfolders`].
     ExcludeFolder { pos: Pos, path: PathBuf },
     IncludeFolder { pos: Pos, path: PathBuf },
+    /// The folder claude would trust ([`supraman_claude::trust_root`]), asked first.
+    TrustFolder(PathBuf),
 }
 
 /// A panel a tab's menu adds from the tab's folder.
@@ -81,6 +83,7 @@ pub enum Confirmed {
     DeleteClosed { entry: String, sessions: Vec<Session>, skipped: Vec<(String, String)> },
     RemoveSchedule { folder_key: String, id: String },
     EditFolders(FolderEdit),
+    TrustFolder(PathBuf),
     /// The banner's Update, while sessions are attached in tabs.
     Update,
 }

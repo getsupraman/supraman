@@ -147,7 +147,8 @@ async fn others(view: &Entity<FleetView>, fake: &FakeRegistrar, dir: &Path, cx: 
             let mut keys: Vec<String> = v.hits.borrow().keys().filter(|k| k.contains("other") || k.starts_with("schedules-row")).cloned().collect();
             keys.sort();
             let found = v.scheduling.other_schedules.as_ref().map(|f| f.tasks.iter().map(|t| t.path()).collect::<Vec<_>>());
-            format!("painted {keys:?}; scanned {found:?}, error {:?}; under {ws} {:?}", v.scheduling.other_scan_error, v.others().of_folder(&ws).len())
+            let area = |k: &str| v.hits.borrow().get(k).map(|h| h.bounds.size.height);
+            format!("notices {:?} {:?}, action error {:?}, notices {:?} high over a tree {:?} high; painted {keys:?}; scanned {found:?}, error {:?}; under {ws} {:?}", v.hand_notices, v.setup_notices, v.action_error, area("notices-area"), area("tree-area"), v.scheduling.other_scan_error, v.others().of_folder(&ws).len())
         });
         e.context(state)
     })?;

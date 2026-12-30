@@ -33,6 +33,14 @@ pub enum ClaudeError {
     Unsupported { found: String, minimum: String },
     #[error("folder {} is not trusted: run `claude` there once and accept the trust prompt", .cwd.display())]
     TrustNeeded { cwd: std::path::PathBuf },
+    #[error("cannot read {}: {source}", .folder.display())]
+    NoFolder { folder: std::path::PathBuf, source: std::io::Error },
+    #[error("cannot read `claude workspace-trust --json` output {0:?}")]
+    BadTrustAnswer(String),
+    #[error("claude keeps the trust of {} under {}", .asked.display(), .root.display())]
+    OtherTrustRoot { asked: std::path::PathBuf, root: std::path::PathBuf },
+    #[error("claude did not record that {} is trusted: {why}", .root.display())]
+    TrustNotRecorded { root: std::path::PathBuf, why: String },
     #[error("a session named {name} already exists")]
     NameTaken { name: String },
     #[error("claude failed (exit {}): {stderr}", .code.map_or("none".to_string(), |c| c.to_string()))]

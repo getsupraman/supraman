@@ -77,7 +77,7 @@ impl FleetView {
             sidebar: sidebar::Sidebar::new(cx),
             term_look,
             workman_state: workman_state::WorkmanState::new(workman_recheck),
-            lifecycle: lifecycle::Lifecycle::new(hands),
+            lifecycle: lifecycle::Lifecycle::new(hands, cx),
             polls,
             polled: polled::Polled::new(),
             listing: listing::Listing::default(),

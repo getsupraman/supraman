@@ -1,5 +1,5 @@
-//! A stand-in for claude's background host, for tests and selftests: `--bg`, `agents --json --all`, `attach`, `stop`
-//! and `rm` over the files of its own folder, each session's worker a process outside the call that started it.
+//! A stand-in for claude's background host, for tests and selftests: `--bg`, `agents --json --all`, `attach`, `stop`,
+//! `rm` and a folder's trust over the files of its own folder, each session's worker a process outside the call that started it.
 //! The worker stands in for the daemon's pty host; a session whose worker is gone and that was not stopped is asleep.
 
 use std::io::{Read as _, Write as _};
@@ -17,6 +17,44 @@ const WORKER: &str = "__fake-host-worker";
 pub const ON_START: &str = "on-start.cmd";
 pub const ATTACHED: &str = "fake claude attached";
 pub const KICKED: &str = "EKICKED: Session opened in another window";
+
+/// A file that makes the host refuse a folder it does not trust, as claude does; without it every folder is trusted.
+pub const ASKS_TRUST: &str = "asks-trust";
+/// A file that has the trust handshake go wrong: [`Trusting::Refused`]'s or [`Trusting::Lost`]'s word.
+const TRUSTING: &str = "trusting";
+
+/// How the trust handshake ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trusting {
+    Recorded,
+    /// Answers that nothing was recorded.
+    Refused,
+    /// Answers that it was, though it was not.
+    Lost,
+}
+
+/// Has the host ask for trust, its handshakes ending as `how`.
+pub fn ask_trust(host: &Path, how: Trusting) -> std::io::Result<()> {
+    std::fs::write(host.join(ASKS_TRUST), "")?;
+    let word = match how {
+        Trusting::Recorded => "recorded",
+        Trusting::Refused => "refused",
+        Trusting::Lost => "lost",
+    };
+    std::fs::write(host.join(TRUSTING), word)
+}
+
+/// Has the host trust every folder again, none recorded.
+pub fn stop_asking_trust(host: &Path) {
+    for file in [ASKS_TRUST, TRUSTING, "trusted", "handshakes.jsonl"] {
+        let _ = std::fs::remove_file(host.join(file));
+    }
+}
+
+/// The lines the trust handshakes sent.
+pub fn handshakes(host: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(host.join("handshakes.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
 
 /// What the host keeps of one session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,17 +123,64 @@ pub fn run(host: &Path, args: &[String]) -> ExitCode {
         Some("attach") => attach(host, args.get(1).map_or("", String::as_str)),
         Some("stop") => end(host, args.get(1).map_or("", String::as_str), false),
         Some("rm") => end(host, args.get(1).map_or("", String::as_str), true),
+        Some("--bg") if !trusts(host, &cwd) => {
+            eprintln!("Workspace not trusted. Run `claude` in {} once and accept the trust prompt, then retry.", cwd.display());
+            ExitCode::FAILURE
+        }
         Some("--bg") => background(host, args, &cwd),
+        Some("workspace-trust") => {
+            println!("{}", serde_json::json!({ "trusted": trusts(host, &cwd), "directory": cwd, "root": trust_key(&cwd) }));
+            ExitCode::SUCCESS
+        }
+        Some("-p") => handshake(host, &cwd),
         _ => {
-            eprintln!("the fake host takes --bg, agents, attach, stop and rm: {args:?}");
+            eprintln!("the fake host takes --bg, agents, attach, stop, rm, workspace-trust and the -p trust handshake: {args:?}");
             ExitCode::from(2)
         }
     }
 }
 
+/// claude's key of a folder's trust, in the spelling it was started in.
+fn trust_key(cwd: &Path) -> String {
+    supraman_core::paths::normalize(&supraman_core::paths::main_checkout(cwd).unwrap_or_else(|| cwd.to_path_buf()))
+}
+
+fn trusts(host: &Path, cwd: &Path) -> bool {
+    let key = trust_key(cwd);
+    !host.join(ASKS_TRUST).exists() || std::fs::read_to_string(host.join("trusted")).unwrap_or_default().lines().any(|l| l == key)
+}
+
+/// The SDK's `initialize` carrying `workspaceTrust`: one line in, one answer out while stdin is still open, then its end.
+fn handshake(host: &Path, cwd: &Path) -> ExitCode {
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    append(&host.join("handshakes.jsonl"), line.trim());
+    let (tx, closed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+        let _ = tx.send(());
+    });
+    if closed.recv_timeout(Duration::from_millis(100)).is_ok() {
+        eprintln!("stdin closed before the answer");
+        return ExitCode::FAILURE;
+    }
+    let asked: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+    let trust = &asked["request"]["workspaceTrust"];
+    let here = trust["directory"].as_str().is_some_and(|d| trust_key(Path::new(d)) == trust_key(cwd));
+    let how = std::fs::read_to_string(host.join(TRUSTING)).unwrap_or_default();
+    let accepted = trust["accepted"] == true && here && how != "refused";
+    if accepted && how != "lost" {
+        append(&host.join("trusted"), &trust_key(cwd));
+    }
+    println!("{}", serde_json::json!({ "type": "control_response", "response": { "subtype": "success", "request_id": asked["request_id"], "response": { "workspace_trust_recorded": accepted } } }));
+    let _ = closed.recv();
+    ExitCode::SUCCESS
+}
+
 fn append(file: &Path, line: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
-        let _ = writeln!(f, "{line}");
+        // one write: processes append at once
+        let _ = f.write_all(format!("{line}\n").as_bytes());
     }
 }
 
@@ -238,5 +323,22 @@ fn attach(host: &Path, id: &str) -> ExitCode {
             print!("{KICKED}\r\n");
             return ExitCode::from(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calls_that_come_at_once_are_each_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = serde_json::to_string(&Call { args: vec!["attach".into(), "abcd1234".into()], cwd: dir.path().into() }).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| (0..200).for_each(|_| append(&dir.path().join("calls.jsonl"), &line)));
+            }
+        });
+        assert_eq!(calls(dir.path()).len(), 1600);
     }
 }

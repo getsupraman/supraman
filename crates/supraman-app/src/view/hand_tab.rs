@@ -18,6 +18,7 @@ use super::shells::powershell;
 use super::{FleetView, QUIT_RELEASE_WITHIN, TabKind, held_line, left};
 use crate::fleet;
 use crate::hand::{Extras, ExtrasFrom, Hands, Launch};
+use crate::hosted::Refused;
 
 const TRANSCRIPTS_EVERY: Duration = Duration::from_secs(10);
 const NO_PLUGIN: &str = "No plugins/supraman found for this build: [+] sessions start plain claude, without the Supraman skills, hooks and sm.";
@@ -213,7 +214,7 @@ impl FleetView {
     }
 
     /// `launch` is ready: the tab attaches to the host's session, else runs claude in its PTY (`pty`: its claude, cwd and extras).
-    fn hand_launched(&mut self, id: u64, launch: &Launch, hosted: Option<Result<Session, String>>, pty: (&str, PathBuf, &Extras), cx: &mut Context<Self>) {
+    fn hand_launched(&mut self, id: u64, launch: &Launch, hosted: Option<Result<Session, Refused>>, pty: (&str, PathBuf, &Extras), cx: &mut Context<Self>) {
         if let Launch::Minted { name, new_session, .. } | Launch::Helped { name, new_session, .. } = launch
             && let Some(tab) = self.tab_mut(id)
         {
@@ -230,8 +231,8 @@ impl FleetView {
         match hosted {
             Some(Ok(session)) => self.hosted_started(id, launch, session, cx),
             refused => {
-                if let Some(Err(why)) = refused {
-                    self.hand_notices.push(format!("claude's background host did not take the session in {} ({why}): it runs in its tab and ends with Supraman", cwd.display()));
+                if let Some(Err(refused)) = refused {
+                    self.host_refused(refused, &cwd, cx);
                 }
                 if self.tab(id).is_some() {
                     let shell = self.claude_shell(launch, claude, extras);
@@ -314,7 +315,7 @@ fn launch_hosted(
     extras: &Extras,
     resumes: Option<&str>,
     first: Option<&FirstPrompt>,
-) -> Result<Session, String> {
+) -> Result<Session, Refused> {
     let prompt = match first {
         Some(f) => Some((std::fs::read_to_string(&f.file).map_err(|e| format!("cannot read its first prompt {}: {e}", f.file.display()))?, f.mode)),
         None => None,

@@ -22,7 +22,15 @@ impl FleetView {
 
     /// `anchor`: the hit key of the row it belongs to, which paints open while it is shown.
     pub fn open_menu(&mut self, target: MenuTarget, anchor: Option<String>, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let folder = match &target {
+            MenuTarget::Folder(key) => self.tree().folders().find(|(_, f)| f.key == *key && !f.excluded).map(|(_, f)| f.path.clone()),
+            _ => None,
+        };
         self.dialogs.menu = self.menu_for(&target, None, cx).map(|(title, items)| {
+            let items = match &folder {
+                Some(folder) => super::trust::with_trust(items, folder),
+                None => items,
+            };
             let menu = ContextMenu::new(title, position, items);
             match anchor {
                 Some(anchor) => menu.anchored(anchor),
@@ -30,6 +38,9 @@ impl FleetView {
             }
         });
         cx.notify();
+        if let Some(folder) = folder {
+            self.read_trust(folder, position, cx);
+        }
         let session_id = match &target {
             MenuTarget::Session { session_id, .. } => Some(session_id.clone()),
             MenuTarget::Group(_) | MenuTarget::Folder(_) | MenuTarget::Schedule { .. } | MenuTarget::Schedules { .. } | MenuTarget::OtherSchedule(_) => None,
@@ -132,6 +143,7 @@ impl FleetView {
             MenuAction::Resume { place, session } => {
                 self.resume(&place, &session, cx);
             }
+            MenuAction::TrustFolder(root) => self.ask_trust(&root),
             MenuAction::StopSession(session) if is_foremans(&session) => self.stop_session(session, cx),
             MenuAction::StopSession(session) => self.ask_stop_foreign(session),
             MenuAction::ToggleStar(session_id) => self.toggle_star(&session_id, cx),
@@ -211,6 +223,7 @@ impl FleetView {
                 Confirmed::DeleteClosed { entry, sessions, skipped } => self.delete_closed_now(entry, sessions, skipped, cx),
                 Confirmed::RemoveSchedule { folder_key, id } => self.remove_schedule(folder_key, id, cx),
                 Confirmed::EditFolders(edit) => self.edit_folders(edit, cx),
+                Confirmed::TrustFolder(root) => self.trust_folder(root, cx),
                 Confirmed::Update => self.update_confirmed(cx),
             }
         }
