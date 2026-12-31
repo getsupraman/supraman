@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use supraman_core::paths::spelled;
 use supraman_core::process::{self, Kill, Output, RunError};
 
 use crate::{ClaudeError, Result, Session, parse};
@@ -342,7 +343,8 @@ impl Claude {
         let mut cmd = process::command(&self.program);
         cmd.args(&args);
         if let Some(cwd) = cwd {
-            cmd.current_dir(cwd);
+            // claude keys a folder's trust by the case it starts in; see LEARNINGS "how claude records a folder's trust".
+            cmd.current_dir(spelled(cwd));
         }
         for (k, v) in env {
             cmd.env(k, v);

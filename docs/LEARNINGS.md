@@ -6246,3 +6246,11 @@ a network path, a `subst` drive or behind a junction.
   `examples/fake_claude.exe` finds an old one or none. `supraman.exe` is built, since the crate has an integration test, and is
   the fake host's claude beside a `fake-host` folder.
 - **Never red-check the typed `claude` with an Enter:** the shell in that test is real, so it would run the real claude (C784).
+
+## 2026-12-31 — folder paths spelled as on disk (folder-trust/6, ft6)
+
+- **`canonicalize` alone would change a folder's identity:** behind a junction, a `subst` or a mapped drive it gives another
+  path, so another `path_key` and `folder_key` (its schedules, sessions and stars). `paths::spelled` takes the disk's spelling
+  only while the key is the same; a folder reached through such a link keeps the case it was given in.
+- **Two exits carry every claude's cwd:** `Claude::exec` and `TerminalBuilder::new`, both off the UI thread.
+- **Compare spellings as text:** a test that compares `Path`s says nothing sure about the drive letter's case or the separators.

@@ -226,6 +226,9 @@ impl TerminalBuilder {
             Err(error) => return Task::ready(Err(error)),
         };
         let fut = async move {
+            // A claude in the shell keys the folder's trust by the case it starts in.
+            let working_directory =
+                working_directory.map(|dir| supraman_core::paths::spelled(&dir));
             // Removed so the shell starts SHLVL at 1, as standalone terminals do.
             env.remove("SHLVL");
 
@@ -532,10 +535,19 @@ mod tests {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         let (program, args) =
             ShellBuilder::new(&Shell::System, false).build(Some(command.to_owned()), &args);
+        build_in(cx, None, program, args).await
+    }
+
+    async fn build_in(
+        cx: &mut TestAppContext,
+        working_directory: Option<std::path::PathBuf>,
+        program: String,
+        args: Vec<String>,
+    ) -> Entity<Terminal> {
         let builder = cx
             .update(|cx| {
                 TerminalBuilder::new(
-                    None,
+                    working_directory,
                     TerminalMode::interactive(),
                     Shell::WithArguments {
                         program,
@@ -589,6 +601,22 @@ mod tests {
             content_after.contains("from_injection"),
             "expected injected output to appear, got: {content_after}"
         );
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    async fn a_shell_starts_in_its_folder_as_the_disk_spells_it(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("Supraman-Term-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let disk = supraman_core::paths::on_disk(&dir).unwrap().display().to_string();
+        let typed = disk.to_lowercase().into();
+        let args = vec!["/C".into(), "cd>cwd.txt".into()];
+        let terminal = build_in(cx, Some(typed), "cmd.exe".into(), args).await;
+        wait_for_exit(&terminal, cx).await;
+        let said = std::fs::read_to_string(dir.join("cwd.txt"));
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(said.unwrap().trim(), disk);
     }
 
     #[gpui::test(iterations = 10)]

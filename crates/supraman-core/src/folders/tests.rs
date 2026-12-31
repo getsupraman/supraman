@@ -462,3 +462,85 @@ fn shown_reads_every_showing_folder_at_depth_and_a_gone_nested_path_is_pruned_on
     let now = load(home.path()).unwrap().folders().next().unwrap().clone();
     assert!(now.shown.is_empty() && now.excluded.is_empty());
 }
+
+#[cfg(windows)]
+mod spelling {
+    use super::*;
+
+    /// `Repo\Src` in a temp folder, both as the disk spells them, with the same in lower case.
+    struct Cased {
+        _dir: tempfile::TempDir,
+        repo: String,
+        src: String,
+    }
+
+    impl Cased {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let src = dir.path().join("Repo").join("Src");
+            std::fs::create_dir_all(&src).unwrap();
+            let src = crate::paths::on_disk(&src).unwrap();
+            let repo = src.parent().unwrap().display().to_string();
+            Self { _dir: dir, repo, src: src.display().to_string() }
+        }
+
+        fn typed(&self) -> (PathBuf, PathBuf) {
+            (p(&self.repo.to_lowercase()), p(&self.src.to_lowercase()))
+        }
+    }
+
+    /// As text: `Path`'s equality is not the file's spelling.
+    fn texts(e: &Entries) -> Vec<String> {
+        e.folders().flat_map(|f| std::iter::once(&f.path).chain(&f.shown).chain(&f.excluded)).map(|p| p.display().to_string()).collect()
+    }
+
+    #[test]
+    fn a_path_added_shown_or_excluded_in_another_case_is_stored_as_on_disk() {
+        let cased = Cased::new();
+        let (repo, src) = cased.typed();
+        let mut e = Entries::new(vec![group("g", &[])]);
+        e.add_folder(&repo, &Place::Top(0)).unwrap();
+        e.add_folder(&repo, &Place::Group { name: "g".into(), index: 0 }).unwrap();
+        e.set_show_subfolders(Pos::top(0), &src, true).unwrap();
+        e.set_excluded(Pos::member(1, 0), &src, true).unwrap();
+        assert_eq!(texts(&e), [cased.repo.as_str(), &cased.src, &cased.repo, &cased.src]);
+        assert!(matches!(e.add_folder(&repo, &Place::Top(0)), Err(CoreError::FolderListed(_))), "the same folder in any case");
+        let gone = repo.join("gone");
+        e.add_folder(&gone, &Place::Top(0)).unwrap();
+        assert_eq!(texts(&e)[0], gone.display().to_string(), "nothing there: as given");
+    }
+
+    #[test]
+    fn the_catch_up_rewrites_every_path_in_another_case_once_and_leaves_a_gone_one() {
+        let (home, cased) = (tempfile::tempdir().unwrap(), Cased::new());
+        let (repo, src) = cased.typed();
+        let gone = repo.join("gone").display().to_string();
+        let listed = FolderEntry { path: repo.clone(), show_subfolders: true, excluded: vec![p(&gone)], shown: vec![src.clone()] };
+        let member = FolderEntry { path: repo, show_subfolders: true, excluded: vec![src], shown: Vec::new() };
+        edit(home.path(), |e| {
+            *e = Entries::new(vec![Entry::Folder(listed), top(&gone), Entry::Group { name: "g".into(), folders: vec![member] }]);
+            Ok(())
+        })
+        .unwrap();
+        let catch_up = || spell_as_on_disk(home.path(), &load(home.path()).unwrap()).unwrap();
+        assert_eq!(catch_up(), 4);
+        assert_eq!(texts(&load(home.path()).unwrap()), [cased.repo.as_str(), &cased.src, &gone, &gone, &cased.repo, &cased.src]);
+
+        let file = path(home.path());
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        assert_eq!(catch_up(), 0);
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), old, "nothing differs, nothing written");
+    }
+
+    #[test]
+    fn a_junction_keeps_its_own_path() {
+        let (home, cased) = (tempfile::tempdir().unwrap(), Cased::new());
+        let link = home.path().join("Link");
+        let made = crate::process::run(crate::process::command("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&cased.repo), std::time::Duration::from_secs(30), crate::process::Kill::Tree).unwrap();
+        assert_eq!(made.code, Some(0), "{made:?}");
+        let mut e = Entries::default();
+        e.add_folder(&link, &Place::Top(0)).unwrap();
+        assert_eq!(texts(&e), [link.display().to_string()], "its key, so its schedules and sessions, stay the link's");
+    }
+}

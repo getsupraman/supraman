@@ -189,6 +189,30 @@ fn enter_trusts_the_folder_and_starts_claude_in_the_host_in_the_same_tab(cx: &mu
     close(&view, tab, cx);
 }
 
+#[cfg(windows)]
+#[gpui::test]
+fn a_tab_and_a_schedule_opened_in_another_case_start_claude_in_the_folder_as_the_disk_spells_it(cx: &mut TestAppContext) {
+    use supraman_supervisor::BgSession;
+    let (view, cx) = window(cx);
+    let asking = Asking::new(Trusting::Recorded, &view, cx);
+    fake_host::stop_asking_trust(&asking.host());
+    let disk = asking.at("Repo/Src").display().to_string();
+    let typed = PathBuf::from(disk.to_lowercase());
+    let tab = view.update(cx, |v, cx| v.hand_claude_in(None, HandLaunch::new(typed.clone(), "Src".into(), "supraman-test-has-no-claude".into()), cx));
+    eventually(WITHIN, "the tab's session in the host", polled(Duration::from_millis(20)), || {
+        draw(&view, cx);
+        view.read_with(cx, |v, _| v.tab(tab).and_then(|t| t.hosted.clone()))
+    });
+
+    let config = crate::upkeep::launch_config(None, None, &supraman_core::Settings::default());
+    let run = BgSession { name: "fm-src-sched".into(), role: "schedule".into(), cwd: typed, repo: None, prompt: "go".into(), permission_mode: "default".into(), add_dirs: Vec::new() };
+    view.read_with(cx, |v, _| v.lifecycle.claude.clone()).launch(&config.launch_spec(&run, &[])).unwrap();
+
+    let started: Vec<String> = fake_host::calls(&asking.host()).iter().filter(|c| c.args[0] == "--bg").map(|c| c.cwd.display().to_string()).collect();
+    assert_eq!(started, [disk.clone(), disk]);
+    close(&view, tab, cx);
+}
+
 #[gpui::test]
 fn a_trust_that_does_not_read_back_offers_retry_and_a_shell_there_with_claude_typed_not_run(cx: &mut TestAppContext) {
     let (view, cx) = window(cx);

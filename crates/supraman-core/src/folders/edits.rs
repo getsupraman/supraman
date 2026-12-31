@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::paths::path_key;
+use crate::paths::{path_key, spelled};
 use crate::{CoreError, Result, validate_name};
 
 use super::subfolders::lists;
@@ -43,9 +43,9 @@ impl Entries {
         Ok(())
     }
 
-    /// `path` added at `place`; refused when that list already holds it.
+    /// `path` added at `place`, [`spelled`] as on disk; refused when that list already holds it.
     pub fn add_folder(&mut self, path: &Path, place: &Place) -> Result<()> {
-        self.insert(FolderEntry::new(path), place)
+        self.insert(FolderEntry::new(spelled(path)), place)
     }
 
     fn insert(&mut self, folder: FolderEntry, place: &Place) -> Result<()> {
@@ -177,15 +177,15 @@ impl Entries {
     }
 }
 
-/// `path` put in or taken out of one of `f`'s lists, once by [`path_key`]; refused for a path outside its tree but
-/// one the list holds being taken out.
+/// `path` put in ([`spelled`] as on disk) or taken out of one of `f`'s lists, once by [`path_key`]; refused for a path
+/// outside its tree but one the list holds being taken out.
 fn nested(f: &mut FolderEntry, path: &Path, on: bool, list: impl Fn(&mut FolderEntry) -> &mut Vec<PathBuf>) -> Result<()> {
     let held = lists(list(f), path);
     if !f.in_tree(path) && !(held && !on) {
         return Err(CoreError::NotAChild { child: path.to_path_buf(), parent: f.path.clone() });
     }
     match (on, held) {
-        (true, false) => list(f).push(path.to_path_buf()),
+        (true, false) => list(f).push(spelled(path)),
         (false, true) => list(f).retain(|p| path_key(p) != path_key(path)),
         _ => {}
     }

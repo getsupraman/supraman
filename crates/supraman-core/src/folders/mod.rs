@@ -2,6 +2,7 @@
 
 mod edits;
 mod prune;
+mod spelling;
 mod subfolders;
 
 use std::fs;
@@ -15,6 +16,7 @@ use crate::{CoreError, Result};
 
 pub use edits::{Place, Pos};
 pub use prune::{gone_excluded, prune_excluded};
+pub use spelling::spell_as_on_disk;
 pub use subfolders::{SKIPPED, Shown, read_subfolders, shown, subfolders};
 
 pub const FILE: &str = "folders.toml";

@@ -31,6 +31,7 @@ pub fn read(home: Option<&Path>) -> Read {
     let entries = folders::load(home).map(|e| {
         let disk = fleet::on_disk(&e);
         prune_gone(home, &e, &disk);
+        spell(home, &e);
         (e, disk)
     }).map_err(|e| e.to_string());
     Read { entries }
@@ -42,6 +43,15 @@ fn prune_gone(home: &Path, entries: &Entries, disk: &fleet::Disk) {
         Ok(0) => {}
         Ok(n) => log::info!("folders.toml: {n} excluded folder(s) gone, dropped"),
         Err(e) => log::warn!("folders.toml: the excluded folders gone stay listed: {e}"),
+    }
+}
+
+/// The paths this read finds spelled in another case than the disk's rewritten in folders.toml; the next read shows it.
+fn spell(home: &Path, entries: &Entries) {
+    match folders::spell_as_on_disk(home, entries) {
+        Ok(0) => {}
+        Ok(n) => log::info!("folders.toml: {n} path(s) now spelled as on disk"),
+        Err(e) => log::warn!("folders.toml: its paths keep their spelling: {e}"),
     }
 }
 
@@ -152,6 +162,17 @@ mod tests {
         let first = read(Some(home.path()));
         assert_eq!(first.entries.unwrap().0, listed, "this read keeps what it read");
         assert_eq!(excluded(), [0, 1], "the next sees it dropped; an unreadable parent drops nothing");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_read_catches_up_a_path_in_another_case_and_the_next_shows_it() {
+        let (home, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let disk = supraman_core::paths::on_disk(root.path()).unwrap().display().to_string();
+        std::fs::write(folders::path(home.path()), format!("[[entry]]\npath = '{}'\n", disk.to_lowercase())).unwrap();
+        let shown = || read(Some(home.path())).entries.unwrap().0.folders().map(|f| f.path.display().to_string()).collect::<Vec<_>>();
+        assert_eq!(shown(), [disk.to_lowercase()], "this read keeps what it read");
+        assert_eq!(shown(), [disk]);
     }
 
     #[test]

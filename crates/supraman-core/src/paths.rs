@@ -161,6 +161,12 @@ pub fn on_disk(path: &Path) -> std::io::Result<PathBuf> {
     })
 }
 
+/// `path` in its [`on_disk`] spelling while that is the same [`path_key`]; as given when nothing is there or a link
+/// leads elsewhere. Blocking.
+pub fn spelled(path: &Path) -> PathBuf {
+    on_disk(path).ok().filter(|disk| path_key(disk) == path_key(path)).unwrap_or_else(|| path.to_path_buf())
+}
+
 /// `dir` is `root` or below it, compared by [`path_key`]; a sibling sharing a prefix is not.
 pub fn within(dir: &Path, root: &Path) -> bool {
     key_within(&path_key(dir), &path_key(root))

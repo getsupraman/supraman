@@ -45,6 +45,22 @@ fn launch_runs_in_cwd_with_env_and_argv() {
     assert!(log.contains(&"FAKE_SEEN=fake-value".to_string()), "{log:?}");
 }
 
+/// A launch (a [+] tab's, a schedule's) and a resume, given a folder in another case.
+#[cfg(windows)]
+#[test]
+fn claude_starts_in_the_folder_as_the_disk_spells_it() {
+    let (dir, claude, host) = host();
+    let folder = dir.path().join("Repo");
+    std::fs::create_dir(&folder).unwrap();
+    let folder = supraman_core::paths::on_disk(&folder).unwrap();
+    let typed = PathBuf::from(folder.to_string_lossy().to_lowercase());
+    claude.launch(&LaunchSpec::new("aw-case", &typed, "go")).unwrap();
+    claude.resume("abcd1234-uuid", &typed, None).unwrap();
+    ended(&host);
+    let seen: Vec<String> = supraman_claude::fake_host::calls(&host).iter().filter(|c| c.args[0] == "--bg").map(|c| c.cwd.display().to_string()).collect();
+    assert_eq!(seen, [folder.display().to_string(), folder.display().to_string()]);
+}
+
 #[test]
 fn a_failed_launch_keeps_the_exit_code_and_stderr_and_a_missing_exe_is_not_installed() {
     let dir = tempfile::tempdir().unwrap();
