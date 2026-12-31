@@ -80,6 +80,7 @@ impl FleetView {
             TabKind::Schedule(_) | TabKind::Details(_) | TabKind::Start(_) => return None,
             TabKind::Work(view) => SavedTab::Work { title, target: view.read(cx).target.clone() },
             TabKind::Git(view) => SavedTab::Git { title, folder: view.read(cx).folder.clone() },
+            TabKind::Shell if tab.trust.is_some() && tab.launched_session.is_none() => return None,
             TabKind::Shell if tab.hand => {
                 let session_id = tab.claude.clone().or_else(|| tab.launched_session.clone()).map(|sid| self.transcripts.continued.get(&sid).cloned().unwrap_or(sid));
                 let name = session_id.as_deref().and_then(named).or_else(|| tab.session_name.clone()).unwrap_or_default();

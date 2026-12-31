@@ -187,7 +187,7 @@ pub(super) fn path_tooltip(path: &std::path::Path) -> impl Fn(&mut gpui::Window,
     Tooltip::text(path.display().to_string())
 }
 
-pub(super) fn glyph_button(hits: &HitTargets, key: String, icon: Icon, tip: impl Into<SharedString>, cx: &gpui::App) -> button::Button {
+fn glyph_button(hits: &HitTargets, key: String, icon: Icon, tip: impl Into<SharedString>, cx: &gpui::App) -> button::Button {
     button::Button::new(hits, key).icon(icon.svg(14., cx.theme().colors().text_muted)).icon_only(tokens::control::SMALL.height).tooltip(Tooltip::text(tip))
 }
 
@@ -327,7 +327,6 @@ impl FleetView {
             cx,
         );
         notices.extend(plain.into_iter().map(|n| n.mx_3().my_2().into_any_element()));
-        notices.extend(self.render_trust_notices(cx));
         if let Some(problem) = self.workman_notice() {
             notices.push(self.render_workman_notice(problem, cx));
         }

@@ -36,6 +36,14 @@ pub enum Launch {
 }
 
 impl Launch {
+    /// What keys its token or config in [`Hands`].
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Launch::Minted { name, .. } | Launch::Helped { name, .. } => Some(name),
+            Launch::Plain | Launch::Unminted(_) => None,
+        }
+    }
+
     #[cfg(test)]
     pub fn script(&self) -> String {
         self.script_with("claude", &Extras::default())

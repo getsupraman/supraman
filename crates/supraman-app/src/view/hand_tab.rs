@@ -43,6 +43,38 @@ impl FirstPrompt {
     }
 }
 
+/// What a [+] tab's claude is launched with.
+#[derive(Debug, Clone)]
+pub struct HandLaunch {
+    pub cwd: PathBuf,
+    /// The tab's.
+    pub title: String,
+    pub claude: String,
+    /// The name of the session it resumes, and its full uuid.
+    pub own: Option<String>,
+    pub resumes: Option<String>,
+    pub first: Option<FirstPrompt>,
+}
+
+impl HandLaunch {
+    pub fn new(cwd: PathBuf, title: String, claude: String) -> Self {
+        Self { cwd, title, claude, own: None, resumes: None, first: None }
+    }
+}
+
+/// claude's host refused a [+] tab's launch over trust of `root`; `failed` is what its token's release could not do.
+pub struct Untrusted {
+    pub root: PathBuf,
+    pub failed: Option<String>,
+}
+
+/// A [+] tab's launch, its claude started in the host unless that did not take it (`hosted`).
+struct Prepared {
+    extras: Extras,
+    launch: Launch,
+    hosted: Option<Result<Session, Refused>>,
+}
+
 impl FleetView {
     pub(super) fn open_hands(home: &std::path::Path, cx: &mut Context<Self>) -> Arc<Mutex<Hands>> {
         let (hands, notice) = Hands::open(home);
@@ -140,57 +172,49 @@ impl FleetView {
     }
 
     pub fn new_claude(&mut self, cwd: PathBuf, title: String, _window: &mut Window, cx: &mut Context<Self>) -> u64 {
-        let claude = self.claude_command.clone();
-        self.hand_claude_in(None, cwd, title, claude, None, None, None, cx)
+        self.hand_claude_in(None, HandLaunch::new(cwd, title, self.claude_command.clone()), cx)
     }
 
-    /// `into` is a prompt tab that becomes this session's tab.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn hand_claude_in(
-        &mut self,
-        into: Option<u64>,
-        cwd: PathBuf,
-        title: String,
-        claude: String,
-        own: Option<String>,
-        resumes: Option<String>,
-        first: Option<FirstPrompt>,
-        cx: &mut Context<Self>,
-    ) -> u64 {
+    /// `into` is a Start or trust page's tab that becomes this session's.
+    pub(super) fn hand_claude_in(&mut self, into: Option<u64>, launch: HandLaunch, cx: &mut Context<Self>) -> u64 {
         let id = match into.and_then(|id| self.tab_mut(id)) {
             Some(tab) => {
                 tab.kind = TabKind::Shell;
-                tab.title = title;
-                tab.cwd = Some(cwd.clone());
-                let id = tab.id;
-                self.activate_tab(id, cx);
-                id
+                tab.title = launch.title.clone();
+                tab.cwd = Some(launch.cwd.clone());
+                tab.trust = None;
+                tab.id
             }
-            None => self.push_tab(title, TabKind::Shell, Some(cwd.clone()), cx),
+            None => self.push_tab(launch.title.clone(), TabKind::Shell, Some(launch.cwd.clone()), cx),
         };
         self.reveal_new(left::PendingReveal::TabSession(id));
         let (watch, changed) = nudge::nudge();
         if let Some(tab) = self.tab_mut(id) {
             tab.hand = true;
             tab.watchers.push(watch);
-            tab.launched_session = resumes.clone();
-            tab.session_name = own.clone();
+            tab.launched_session = launch.resumes.clone();
+            tab.session_name = launch.own.clone();
         }
-        let (from, hands, at) = (self.extras_from(), self.lifecycle.hands.clone(), cwd.clone());
+        self.launch_hand(id, launch, changed, cx);
+        cx.notify();
+        id
+    }
+
+    fn launch_hand(&mut self, id: u64, asked: HandLaunch, changed: Nudged, cx: &mut Context<Self>) {
+        let (from, hands) = (self.extras_from(), self.lifecycle.hands.clone());
         let hosting = self.polled.daemon_hold.is_none().then(|| self.lifecycle.claude.clone());
-        let mint = hands.clone();
-        let ready = cx.background_executor().spawn(async move {
-            let launch = mint.map_or(Launch::Plain, |m| crate::hand::launch_locked(&m, &at, own.as_deref(), resumes.as_deref()));
-            let Some(from) = from else { return (FirstPrompt::apply(first.as_ref(), Extras::default()), launch, None) };
-            let config = from.config();
-            let extras = from.extras_with(&config, &at, own.as_deref(), &launch);
-            let hosted = hosting.map(|claude| launch_hosted(&claude, &config, &launch, &at, &extras, resumes.as_deref(), first.as_ref()));
-            (FirstPrompt::apply(first.as_ref(), extras), launch, hosted)
-        });
+        let (mint, spec) = (hands.clone(), asked.clone());
+        let ready = cx.background_executor().spawn(async move { prepare(mint.as_deref(), from, hosting, &spec) });
         cx.spawn(async move |this, cx| {
-            let (extras, launch, hosted) = ready.await;
+            let Prepared { extras, launch, hosted } = match ready.await {
+                Ok(prepared) => prepared,
+                Err(untrusted) => {
+                    this.update(cx, |this, cx| this.show_trust_page(id, untrusted, asked, cx)).ok();
+                    return;
+                }
+            };
             let in_host = matches!(hosted, Some(Ok(_)));
-            this.update(cx, |this, cx| this.hand_launched(id, &launch, hosted, (&claude, cwd, &extras), cx)).ok();
+            this.update(cx, |this, cx| this.hand_launched(id, &launch, hosted, (&asked.claude, asked.cwd, &extras), cx)).ok();
             let Some(hands) = hands else { return };
             let (name, notice) = match launch {
                 Launch::Minted { name, .. } => (name, None),
@@ -210,7 +234,6 @@ impl FleetView {
             }
         })
         .detach();
-        id
     }
 
     /// `launch` is ready: the tab attaches to the host's session, else runs claude in its PTY (`pty`: its claude, cwd and extras).
@@ -232,7 +255,11 @@ impl FleetView {
             Some(Ok(session)) => self.hosted_started(id, launch, session, cx),
             refused => {
                 if let Some(Err(refused)) = refused {
-                    self.host_refused(refused, &cwd, cx);
+                    self.hand_notices.push(format!(
+                        "claude's background host did not take the session in {} ({}): it runs in its tab and ends with Supraman",
+                        cwd.display(),
+                        refused.why
+                    ));
                 }
                 if self.tab(id).is_some() {
                     let shell = self.claude_shell(launch, claude, extras);
@@ -304,6 +331,22 @@ impl FleetView {
         };
         powershell(self.shell_args.iter().cloned().chain(launch_args).collect())
     }
+}
+
+/// Mints `asked`'s token and starts its claude in the host (blocks). A folder claude does not trust starts none: the
+/// token is released, so the launch after the trust mints its own.
+fn prepare(hands: Option<&Mutex<Hands>>, from: Option<ExtrasFrom>, hosting: Option<supraman_claude::Claude>, asked: &HandLaunch) -> Result<Prepared, Untrusted> {
+    let (own, resumes, first) = (asked.own.as_deref(), asked.resumes.as_deref(), asked.first.as_ref());
+    let launch = hands.map_or(Launch::Plain, |h| crate::hand::launch_locked(h, &asked.cwd, own, resumes));
+    let Some(from) = from else { return Ok(Prepared { extras: FirstPrompt::apply(first, Extras::default()), launch, hosted: None }) };
+    let config = from.config();
+    let extras = from.extras_with(&config, &asked.cwd, own, &launch);
+    let hosted = hosting.map(|claude| launch_hosted(&claude, &config, &launch, &asked.cwd, &extras, resumes, first));
+    if let Some(Err(Refused { untrusted: Some(root), .. })) = &hosted {
+        let failed = hands.zip(launch.name()).and_then(|(hands, name)| crate::hand::release(hands, name));
+        return Err(Untrusted { root: root.clone(), failed });
+    }
+    Ok(Prepared { extras: FirstPrompt::apply(first, extras), launch, hosted })
 }
 
 /// A [+] tab's claude started in claude's background host (blocks); its first prompt's file goes once it is sent.

@@ -1,49 +1,27 @@
-//! Trust folder for claude…: a folder row's menu item and the notice of a [+] tab claude's host refused over trust, both
-//! asking the one question before claude records it ([`supraman_claude::Claude::trust`]).
+//! Trusting a folder for claude: the one question, asked by a folder row's Trust folder for claude… in the window's
+//! dialog and by a [+] tab claude's host refused in that tab ([`page`]), and the one caller of [`supraman_claude::Claude::trust`].
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use gpui::{AnyElement, ClickEvent, Context, Pixels, Point, SharedString, div, prelude::*};
+use gpui::{AnyElement, Context, Div, Pixels, Point, SharedString, Task, div, prelude::*};
 use supraman_claude::Trust;
-use supraman_core::paths::{folder_name, path_key};
+use supraman_core::paths::folder_name;
 use supraman_ui::controls::{button, menu::item};
-use supraman_ui::icon::Icon;
-use supraman_ui::surfaces::banner;
-use supraman_ui::tokens;
+use supraman_ui::hit::{HitTargets, hit_target};
+use supraman_ui::surfaces::dialog::{Button as DialogButton, Panel};
+use supraman_ui::text::input::TextView;
+use supraman_ui::{themes, tokens};
 use theme::ActiveTheme as _;
 
 use super::FleetView;
-use super::left::glyph_button;
-use super::menu::{Confirm, Confirmed, MenuAction, MenuItem};
+use super::menu::{MenuAction, MenuItem};
 
+pub(super) mod page;
+
+/// The menu item's key and its question's: `<KEY>-yes`, `-cancel`, `-path` and the dialog's own.
 const KEY: &str = "trust-folder";
-
-/// The folders whose [+] tabs claude's host refused over trust, each with whether it was trusted since.
-#[derive(Debug, Default)]
-pub struct Untrusted(Vec<(PathBuf, bool)>);
-
-impl Untrusted {
-    fn refused(&mut self, root: PathBuf) {
-        self.dismiss(&root);
-        self.0.push((root, false));
-    }
-
-    fn trusted(&mut self, root: &Path) {
-        self.0.iter_mut().filter(|(r, _)| path_key(r) == path_key(root)).for_each(|(_, trusted)| *trusted = true);
-    }
-
-    fn dismiss(&mut self, root: &Path) {
-        self.0.retain(|(r, _)| path_key(r) != path_key(root));
-    }
-}
-
-fn notice_words(root: &Path, trusted: bool) -> String {
-    let root = root.display();
-    match trusted {
-        true => format!("claude trusts {root}: the next [+] tab there starts in claude's background host."),
-        false => format!("claude does not trust {root} yet, so its background host did not take the [+] tab: it runs in its tab and ends with Supraman."),
-    }
-}
+const ALLOWS: &str = "Its .claude settings, hooks and MCP servers can run.";
 
 /// `state` is `None` while claude is asked.
 fn trust_item(folder: &Path, state: Option<Result<Trust, String>>) -> MenuItem {
@@ -63,21 +41,18 @@ pub(super) fn with_trust(mut items: Vec<MenuItem>, folder: &Path) -> Vec<MenuIte
     items
 }
 
-fn question(root: &Path) -> Confirm {
-    Confirm::ask(
-        format!(
-            "Let claude trust {}? Its .claude settings, hooks and MCP servers can then run on this computer without asking, for its sub folders and worktrees too. Trust it only if you know what it holds.",
-            root.display()
-        ),
-        "Trust Folder",
-        Confirmed::TrustFolder(root.to_path_buf()),
-    )
-    .titled("Trust folder for claude")
+fn title(root: &Path) -> String {
+    format!("Trust {}?", folder_name(root))
 }
 
-fn by_hand(root: &Path, why: &str) -> String {
-    let root = root.display();
-    format!("Cannot trust {root}: {why}. To trust it by hand, run `claude` in {root} and accept the trust prompt.")
+/// Small and muted, as everything under the question's title.
+fn small(cx: &gpui::App) -> Div {
+    div().relative().text_size(tokens::text::SMALL).text_color(themes::secondary(cx.theme().colors()))
+}
+
+/// `root`'s path, to select and copy, under `key`.
+fn path(hits: &HitTargets, key: String, root: &Path, cx: &gpui::App) -> Div {
+    small(cx).child(TextView::new(SharedString::from(key.clone()), root.display().to_string())).child(hit_target(hits, key))
 }
 
 impl FleetView {
@@ -100,73 +75,50 @@ impl FleetView {
         .detach();
     }
 
-    pub(super) fn ask_trust(&mut self, root: &Path) {
-        self.dialogs.confirm = Some(question(root));
+    /// Has claude trust `root`, which the user confirmed; why not goes to the log.
+    fn record_trust(&self, root: &Path, cx: &Context<Self>) -> Task<bool> {
+        let (claude, root) = (self.lifecycle.claude.clone(), root.to_path_buf());
+        cx.background_executor().spawn(async move { claude.trust(&root).inspect_err(|e| log::warn!("cannot trust {}: {e}", root.display())).is_ok() })
     }
 
-    /// The question was answered with Trust Folder.
-    pub(super) fn trust_folder(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        let (claude, at) = (self.lifecycle.claude.clone(), root.clone());
-        let trust = cx.background_executor().spawn(async move { claude.trust(&at).map_err(|e| e.to_string()) });
+    fn answer_trust(&mut self, yes: bool, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(root) = self.dialogs.trust.take().filter(|_| yes) else { return };
+        let trust = self.record_trust(&root, cx);
         cx.spawn(async move |this, cx| {
-            let done = trust.await;
-            this.update(cx, |this, cx| {
-                match done {
-                    Ok(()) => {
-                        this.lifecycle.untrusted.update(cx, |u, _| u.trusted(&root));
-                        this.show_toast(format!("claude trusts {}.", folder_name(&root)), cx);
-                    }
-                    Err(why) => {
-                        this.action_error = Some(by_hand(&root, &why));
-                        this.toast.show_why(format!("Cannot trust {}: the notice says how to do it by hand", folder_name(&root)), |v: &mut Self| &mut v.toast, cx);
-                    }
+            let trusted = trust.await;
+            this.update(cx, |this, cx| match trusted {
+                true => this.show_toast(format!("claude trusts {}.", folder_name(&root)), cx),
+                false => {
+                    let why = format!("Could not record it. Run `claude` in {} and accept the trust prompt.", root.display());
+                    this.toast.show_why(why, |v: &mut Self| &mut v.toast, cx);
                 }
-                cx.notify();
             })
             .ok();
         })
         .detach();
     }
 
-    /// claude's host did not take the [+] session in `cwd`: why, as a notice.
-    pub(super) fn host_refused(&mut self, refused: crate::hosted::Refused, cwd: &Path, cx: &mut Context<Self>) {
-        match refused.untrusted {
-            Some(root) => self.lifecycle.untrusted.update(cx, |u, _| u.refused(root)),
-            None => self.hand_notices.push(format!(
-                "claude's background host did not take the session in {} ({}): it runs in its tab and ends with Supraman",
-                cwd.display(),
-                refused.why
-            )),
-        }
-        cx.notify();
-    }
-
-    pub(super) fn render_trust_notices(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let folders = self.lifecycle.untrusted.read(cx).0.clone();
-        folders.into_iter().enumerate().map(|(ix, (root, trusted))| self.render_trust_notice(ix, root, trusted, cx)).collect()
-    }
-
-    fn render_trust_notice(&self, ix: usize, root: PathBuf, trusted: bool, cx: &mut Context<Self>) -> AnyElement {
-        let status = cx.theme().status();
-        let color = if trusted { status.success } else { status.warning };
-        let words = SharedString::from(notice_words(&root, trusted));
-        let gone = root.clone();
-        let dismiss = glyph_button(&self.hits, format!("trust-dismiss-{ix}"), Icon::Close, "Dismiss", cx).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            this.lifecycle.untrusted.update(cx, |u, _| u.dismiss(&gone));
-            cx.notify();
-        }));
-        let trust = button::Button::new(&self.hits, format!("trust-notice-{ix}")).label("Trust folder…").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            this.ask_trust(&root);
-            cx.notify();
-        }));
-        banner::tinted(color)
-            .mx_3()
-            .my_2()
-            .child(banner::dismissable(words, dismiss))
-            .when(!trusted, |d| d.child(div().flex().pt(tokens::space::M).child(trust)))
-            .into_any_element()
+    /// The menu item's question, over the window.
+    pub(super) fn render_trust_question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let root = self.dialogs.trust.as_ref()?;
+        let body = div().flex().flex_col().gap(tokens::space::L).child(path(&self.hits, format!("{KEY}-path"), root, cx)).child(small(cx).child(ALLOWS));
+        let answer = |suffix: &str, words: &'static str, yes: bool| {
+            DialogButton::new(format!("{KEY}-{suffix}"), words, button::Tone::Neutral, move |this: &mut Self, _, cx| this.answer_trust(yes, cx))
+        };
+        let first = SharedString::from(format!("{KEY}-yes"));
+        let panel = Panel {
+            key: KEY.into(),
+            title: Some(title(root).into()),
+            body: body.into_any_element(),
+            fields: Vec::new(),
+            buttons: vec![answer("yes", "Trust", true), answer("cancel", "Cancel", false)],
+            first: Some(first.clone()),
+            default: Some(first),
+            close: None,
+            cancel: Rc::new(|this: &mut Self, _, cx| this.answer_trust(false, cx)),
+        };
+        Some(self.dialogs.dialog.render(&self.hits, panel, cx))
     }
 }
 

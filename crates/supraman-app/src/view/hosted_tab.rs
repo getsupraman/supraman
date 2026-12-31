@@ -11,10 +11,7 @@ use crate::tab_card;
 impl FleetView {
     /// `id`'s claude was started in the host as `session`: recorded, its hand bound to it, the tab attached.
     pub(super) fn hosted_started(&mut self, id: u64, launch: &Launch, session: Session, cx: &mut Context<Self>) {
-        let hand = match launch {
-            Launch::Minted { name, .. } | Launch::Helped { name, .. } => Some(name.clone()),
-            Launch::Plain | Launch::Unminted(_) => None,
-        };
+        let hand = launch.name().map(str::to_string);
         let save = self.lifecycle.hosted.add(&session.session_id, Started { id: session.id.clone(), name: session.name.clone(), hand: hand.clone(), stopped: false });
         self.hosted_saved(save, cx);
         if let (Some(hands), Some(name)) = (self.lifecycle.hands.clone(), hand) {

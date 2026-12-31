@@ -271,6 +271,7 @@ pub async fn run(view: &Entity<FleetView>, cx: &mut AsyncWindowContext) -> anyho
     schedules(view, &out, cx).await?;
     sidebar_shown(view, &out, cx).await?;
     open_tabs(view, &out, cx).await?;
+    trust(view, &out, cx).await?;
     group_dialogs(view, &out, cx).await?;
     subfolders(view, &out, cx).await?;
     other_sessions(view, &out, cx).await?;
@@ -321,6 +322,26 @@ async fn sidebar_shown(view: &Entity<FleetView>, out: &Path, cx: &mut AsyncWindo
     println!("shot: {}", shot.display());
     view.update(cx, |v, cx| v.close_tab(tab, cx));
     Ok(())
+}
+
+/// A [+] tab asking for its folder's trust, then its failure, and Trust folder for claude…'s dialog.
+async fn trust(view: &Entity<FleetView>, out: &Path, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
+    for (failed, key, name) in [(false, "trust-yes", "supraman-trust-tab.png"), (true, "trust-retry", "supraman-trust-tab-failed.png")] {
+        let tab = view.update(cx, |v, cx| v.shot_trust_tab(root(), root().join("api"), failed, cx));
+        let button = format!("{key}-{tab}");
+        crate::selftest::until(view, cx, Duration::from_secs(10), "the tab's trust question", |v| v.shown(&button).then_some(())).await?;
+        crate::selftest::drawn(cx).await?;
+        println!("shot: {}", capture(out.join(name), None, cx).await?.display());
+        view.update(cx, |v, cx| v.close_tab(tab, cx));
+    }
+    view.update(cx, |v, cx| {
+        v.dialogs.trust = Some(root());
+        cx.notify();
+    });
+    crate::selftest::until(view, cx, Duration::from_secs(10), "the menu item's trust question", |v| v.shown("trust-folder-yes").then_some(())).await?;
+    crate::selftest::drawn(cx).await?;
+    println!("shot: {}", capture(out.join("supraman-trust-dialog.png"), None, cx).await?.display());
+    crate::selftest::click(view, "trust-folder-cancel", cx).await
 }
 
 /// Open Tabs over the tree: demo-web's tab parked on its permission prompt, a Details tab, and a dock of two shells.

@@ -69,6 +69,8 @@ pub struct Tab {
     pub session_name: Option<String>,
     pub asks_schedule: Option<start::AsksSchedule>,
     pub started: Option<crate::saved_tabs::SavedShell>,
+    /// The question a [+] tab shows in its claude's place while claude does not trust its folder.
+    pub trust: Option<super::trust::page::TrustPage>,
     pub(in crate::view) watchers: Vec<Nudge>,
 }
 
@@ -137,6 +139,7 @@ impl Tab {
             session_name: None,
             asks_schedule: None,
             started: None,
+            trust: None,
             watchers: Vec::new(),
         }
     }

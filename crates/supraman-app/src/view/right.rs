@@ -122,6 +122,7 @@ impl FleetView {
                 .unwrap_or_else(|| placeholder(format!("Schedule {} is gone.", page.id), cx)),
             Some(Tab { kind: TabKind::Details(page), .. }) => self.render_details_page(page, hits, cx).unwrap_or_else(|| placeholder("Its group or folder is gone.".into(), cx)),
             Some(Tab { id, kind: TabKind::Start(page), .. }) => self.render_start_page(*id, page, hits, cx).unwrap_or_else(|| placeholder(format!("{} is no longer listed.", page.entry), cx)),
+            Some(Tab { id, trust: Some(page), .. }) => self.render_trust_page(*id, page, hits, cx),
             Some(Tab { id: tab_id, terminal: Some(terminal), detach, find, .. }) => div()
                 .size_full()
                 .flex()

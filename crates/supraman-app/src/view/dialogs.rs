@@ -10,6 +10,8 @@ pub struct Dialogs {
     pub confirm: Option<Confirm>,
     /// Remove Folder's or Remove Group's question while it would leave schedules without a row.
     pub remove: Option<RemoveQuestion>,
+    /// The folder Trust folder for claude… asks about.
+    pub trust: Option<PathBuf>,
     pub dialog: supraman_ui::surfaces::dialog::Dialog,
     pub pick_folder: Option<PathBuf>,
 }

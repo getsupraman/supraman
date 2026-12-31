@@ -6233,3 +6233,16 @@ give the path exactly as printed (`cd` in another case records a key `--bg` igno
 **Not measured:** a plain folder outside every repo (the throwaway folders had to lie inside this checkout; the docs say the
 started folder is the key and covers its subfolders but not repos below); a signed-in claude, and managed settings; folders on
 a network path, a `subst` drive or behind a junction.
+
+## 2026-12-31 — trust asked in the [+] tab (folder-trust/5, ft5)
+
+- **A state of the tab, not a `TabKind`:** the page stands in for the claude the tab was opened for, so the tab keeps its title,
+  folder, `session` and `launched_session`; a kind of its own would have to carry and hand back each of them.
+- **The refused launch's token goes before the page shows** (`hand_tab::prepare`): waiting for the tab's end, as a PTY claude's
+  does, would leave the name held and give the launch after the trust another one.
+- **`claude` typed, not run:** a shell's prompt has no mark of its own (profiles change it), so the text is written once the
+  shell has printed something and then been still for 500 ms.
+- **`cargo test <name>` builds no examples** (cargo narrows to test targets when a name is given): a test that copies
+  `examples/fake_claude.exe` finds an old one or none. `supraman.exe` is built, since the crate has an integration test, and is
+  the fake host's claude beside a `fake-host` folder.
+- **Never red-check the typed `claude` with an Enter:** the shell in that test is real, so it would run the real claude (C784).

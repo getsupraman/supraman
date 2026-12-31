@@ -571,7 +571,8 @@ impl FleetView {
         } else {
             let resume = format!("{} --resume {}", self.claude_command, supraman_core::platform::shell::quote(sid));
             let own = (!session.name.is_empty()).then(|| session.name.clone());
-            let id = self.hand_claude_in(None, session.cwd.clone(), title, resume, own, Some(sid.clone()), None, cx);
+            let launch = hand_tab::HandLaunch { own, resumes: Some(sid.clone()), ..hand_tab::HandLaunch::new(session.cwd.clone(), title, resume) };
+            let id = self.hand_claude_in(None, launch, cx);
             if let Some(tab) = self.tab_mut(id) {
                 tab.session = Some(tab_card::session_label(&session.name, sid));
             }

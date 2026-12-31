@@ -83,7 +83,6 @@ pub enum Confirmed {
     DeleteClosed { entry: String, sessions: Vec<Session>, skipped: Vec<(String, String)> },
     RemoveSchedule { folder_key: String, id: String },
     EditFolders(FolderEdit),
-    TrustFolder(PathBuf),
     /// The banner's Update, while sessions are attached in tabs.
     Update,
 }

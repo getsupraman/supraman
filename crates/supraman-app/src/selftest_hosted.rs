@@ -1,8 +1,8 @@
 //! `--selftest` step 7x+: two [+] tabs whose sessions work in the fake background host, the window's tabs closed and
 //! reopened as a restart does; both come back attached to the same sessions, still working, with no stop and no
 //! second launch. A unit test cannot do it: FleetView is not buildable in a gpui test, and the attach runs in a real PTY.
-//! Then a [+] tab in a folder the host does not trust, trusted from its notice, after which the next one starts in the host:
-//! a unit test cannot do it either, having no claude to start and no PTY to fall back to.
+//! Then a [+] tab in a folder the host does not trust: its question in the tab, a trust that fails, then the retry that
+//! starts claude in the host in that tab, attached in its real PTY and holding the keys, which no unit test shows.
 
 use std::path::Path;
 use std::time::Duration;
@@ -31,7 +31,7 @@ fn list_host(claude: Option<supraman_claude::Claude>) {
 pub(crate) async fn run(view: &Entity<FleetView>, home: &Path, cx: &mut AsyncWindowContext) -> anyhow::Result<String> {
     list_host(Some(crate::selftest_host::claude(home)));
     let result = match check(view, home, cx).await {
-        Ok(hosted) => trusted_from_its_notice(view, home, cx).await.map(|trusted| format!("{hosted}; {trusted}")),
+        Ok(hosted) => trusted_in_its_tab(view, home, cx).await.map(|trusted| format!("{hosted}; {trusted}")),
         Err(e) => Err(e),
     };
     fake_host::stop_asking_trust(&host(home));
@@ -102,7 +102,7 @@ async fn check(view: &Entity<FleetView>, home: &Path, cx: &mut AsyncWindowContex
     ))
 }
 
-async fn trusted_from_its_notice(view: &Entity<FleetView>, home: &Path, cx: &mut AsyncWindowContext) -> anyhow::Result<String> {
+async fn trusted_in_its_tab(view: &Entity<FleetView>, home: &Path, cx: &mut AsyncWindowContext) -> anyhow::Result<String> {
     close_all(view, false, cx).await?;
     let (folder, host) = (main_repo_of_gate()?, host(home));
     fake_host::ask_trust(&host, Trusting::Recorded)?;
@@ -118,26 +118,26 @@ async fn trusted_from_its_notice(view: &Entity<FleetView>, home: &Path, cx: &mut
 }
 
 async fn trust_then_host(view: &Entity<FleetView>, home: &Path, folder: &Path, cx: &mut AsyncWindowContext) -> anyhow::Result<String> {
-    let new = |title: &str, cx: &mut AsyncWindowContext| {
-        let (folder, title) = (folder.to_path_buf(), title.to_string());
-        cx.update(|window, cx| view.update(cx, |v, cx| v.new_claude(folder, title, window, cx)))
-    };
-    let refused = new("untrusted", cx)?;
-    wait_for_tab_terminal(view, refused, WITHIN, cx).await?;
-    if view.read_with(cx, |v, _| v.tab(refused).is_some_and(|t| t.hosted.is_some())) {
-        bail!("a [+] tab in an untrusted folder is attached to the host");
+    let host = host(home);
+    let launches = calls(home, "--bg");
+    let tab = cx.update(|window, cx| view.update(cx, |v, cx| v.new_claude(folder.to_path_buf(), "untrusted".into(), window, cx)))?;
+    let (yes, retry) = (format!("trust-yes-{tab}"), format!("trust-retry-{tab}"));
+    until(view, cx, WITHIN, "the untrusted folder's question in its tab", |v| v.shown(&yes).then_some(())).await?;
+    if view.read_with(cx, |v, _| v.tab(tab).is_none_or(|t| t.terminal.is_some() || t.hosted.is_some())) {
+        bail!("a [+] tab in an untrusted folder runs something beside its question");
     }
-    until(view, cx, WITHIN, "the untrusted folder's notice", |v| v.shown("trust-notice-0").then_some(())).await?;
-    click(view, "trust-notice-0", cx).await?;
-    until(view, cx, WITHIN, "the trust question", |v| v.shown("confirm-yes").then_some(())).await?;
-    if !fake_host::handshakes(&host(home)).is_empty() {
+    if !fake_host::handshakes(&host).is_empty() {
         bail!("claude was told of trust before the question was answered");
     }
-    click(view, "confirm-yes", cx).await?;
-    until(view, cx, WITHIN, "the notice without its button once trusted", |v| (v.shown("trust-dismiss-0") && !v.shown("trust-notice-0")).then_some(())).await?;
-    let tab = new("trusted", cx)?;
+    fake_host::ask_trust(&host, Trusting::Lost)?;
+    click(view, &yes, cx).await?;
+    until(view, cx, WITHIN, "Retry and Open a shell there once the trust did not read back", |v| (v.shown(&retry) && v.shown(&format!("trust-shell-{tab}"))).then_some(())).await?;
+    if calls(home, "--bg") != launches + 1 {
+        bail!("claude was launched again in a folder it does not trust");
+    }
+    fake_host::ask_trust(&host, Trusting::Recorded)?;
+    click(view, &retry, cx).await?;
     let (_, id, ..) = running(view, home, tab, cx).await?;
-    click(view, "trust-dismiss-0", cx).await?;
-    until(view, cx, WITHIN, "the trust notice gone after its ×", |v| (!v.hits.borrow().contains_key("trust-dismiss-0")).then_some(())).await?;
-    Ok(format!("a [+] tab in an untrusted folder ran in its PTY; trusted from its notice by one handshake, the next one started in the host ({id})"))
+    crate::selftest::until_pane(cx, WITHIN, "terminal").await?;
+    Ok(format!("a [+] tab in an untrusted folder asked in the tab and ran nothing; a trust that did not read back offered Retry, whose handshake started claude in the host in the same tab ({id})"))
 }

@@ -98,7 +98,7 @@ impl From<String> for Refused {
 
 fn refused(e: ClaudeError) -> Refused {
     let untrusted = match &e {
-        ClaudeError::TrustNeeded { cwd } => supraman_claude::trust_root(cwd).ok(),
+        ClaudeError::TrustNeeded { cwd } => Some(supraman_claude::trust_root(cwd).unwrap_or_else(|_| cwd.clone())),
         _ => None,
     };
     Refused { why: e.to_string(), untrusted }

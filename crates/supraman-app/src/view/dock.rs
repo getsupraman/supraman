@@ -288,9 +288,10 @@ impl FleetView {
 
     /// What a panel takes the keys with: a view's own, else its region's.
     pub(super) fn panel_entry(&self, panel: u64, cx: &App) -> FocusHandle {
-        match self.tab(panel).map(|t| &t.kind) {
-            Some(TabKind::Git(view)) => view.focus_handle(cx),
-            Some(TabKind::Work(view)) => view.focus_handle(cx),
+        match self.tab(panel) {
+            Some(Tab { kind: TabKind::Git(view), .. }) => view.focus_handle(cx),
+            Some(Tab { kind: TabKind::Work(view), .. }) => view.focus_handle(cx),
+            Some(Tab { trust: Some(page), .. }) => page.entry().clone(),
             _ => self.panel_focus(panel),
         }
     }

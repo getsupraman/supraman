@@ -12,6 +12,7 @@ use supraman_ui::hit::hit_target;
 use supraman_ui::text::input::{InputEvent, TextInput};
 use theme::ActiveTheme as _;
 
+use super::hand_tab::{FirstPrompt, HandLaunch};
 use super::schedules::At;
 use super::{FleetView, Tab, TabKind};
 use crate::fleet::{EntryNode, SessionRow};
@@ -182,8 +183,9 @@ impl FleetView {
                 page.sending = false;
                 match ready {
                     Ok(file) => {
-                        let first = super::hand_tab::FirstPrompt { file, mode };
-                        this.hand_claude_in(Some(tab), folder, first_line(&text), claude, None, None, Some(first), cx);
+                        let first = FirstPrompt { file, mode };
+                        this.hand_claude_in(Some(tab), HandLaunch { first: Some(first), ..HandLaunch::new(folder, first_line(&text), claude) }, cx);
+                        this.activate_tab(tab, cx);
                         if scheduled && let Some(t) = this.tab_mut(tab) {
                             t.asks_schedule = Some(AsksSchedule { folder_key, since, found: None });
                         }

@@ -2,15 +2,21 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
-use gpui::{AppContext as _, Context, SharedString};
+use gpui::{AppContext as _, AsyncApp, Context, SharedString, WeakEntity};
+use supraman_core::paths::folder_name;
 use supraman_core::shells::{Shell, ShellSetting, Shells};
 use supraman_core::{Settings, TerminalSettings};
+use supraman_runtime::nudge::{self, Nudged};
 use supraman_ui::controls::menu::item;
 
 use super::menu::{ContextMenu, MenuAction, MenuItem};
-use super::{FleetView, TabKind};
+use super::{FleetView, Tab, TabKind};
 use crate::saved_tabs::SavedShell;
+
+/// A shell that wrote nothing for this long is at its prompt.
+const PROMPT_STILL: Duration = Duration::from_millis(500);
 
 /// What a tab of `shell` starts; a plain PowerShell takes `powershell` (the view's `shell_args`).
 pub(crate) fn command(shell: &Shell, powershell: &[String]) -> SavedShell {
@@ -157,6 +163,34 @@ impl FleetView {
         let id = self.push_tab(title, TabKind::Shell, cwd.clone(), cx);
         self.start_terminal(id, pty(&shell), cwd, cx);
         id
+    }
+
+    /// Tab `id` becomes a plain tab of the default shell in `cwd`, `text` typed at its prompt and not run.
+    pub(super) fn turn_plain(&mut self, id: u64, cwd: PathBuf, text: &'static str, cx: &mut Context<Self>) {
+        let (short, shell) = self.default_shell();
+        let Some(tab) = self.tab_mut(id) else { return };
+        *tab = Tab::new(id, format!("{} · {short}", folder_name(&cwd)), TabKind::Shell, Some(cwd.clone()));
+        let (watch, changed) = nudge::nudge();
+        tab.watchers.push(watch);
+        self.start_terminal(id, pty(&shell), Some(cwd), cx);
+        self.read_tab_branches(cx);
+        cx.spawn(async move |this, cx| Self::type_at_prompt(this, id, text, changed, cx).await).detach();
+    }
+
+    /// Types `text` once `id`'s shell has written something and is still; `changed` wakes with each write.
+    async fn type_at_prompt(this: WeakEntity<Self>, id: u64, text: &'static str, mut changed: Nudged, cx: &mut AsyncApp) {
+        let executor = cx.background_executor().clone();
+        loop {
+            let wrote = changed.wait(&executor, PROMPT_STILL).await;
+            let typed = this.update(cx, |this, cx| {
+                let Some(tab) = this.tab(id).filter(|t| !t.exited && t.error.is_none()) else { return true };
+                let ready = tab.terminal.as_ref().filter(|t| !wrote && !t.read(cx).get_content().trim().is_empty());
+                ready.cloned().map(|t| t.update(cx, |t, _| t.input(text.as_bytes()))).is_some()
+            });
+            if typed.unwrap_or(true) {
+                return;
+            }
+        }
     }
 
     /// A tab of `shell` where + opens one, titled like + titles it.
